@@ -1,0 +1,162 @@
+diff --git a/include/libtorrent/aux_/torrent.hpp b/include/libtorrent/aux_/torrent.hpp
+index 354fc64..6a83937 100644
+--- a/include/libtorrent/aux_/torrent.hpp
++++ b/include/libtorrent/aux_/torrent.hpp
+@@ -808,6 +808,14 @@ namespace libtorrent::aux {
+ 		// immediately
+ 		void do_connect_boost();
+ 
++		// TCP is tried first. If a peer has not answered in a moment (or has
++		// refused), uTP is tried next to it, without a connection slot. Whichever
++		// answers first is used
++		void start_utp_probe_timer(tcp::endpoint const& ep);
++		void utp_probe(tcp::endpoint const& ep);
++		void on_utp_probe(tcp::endpoint const& ep);
++		torrent_peer* find_probed_peer(tcp::endpoint const& ep);
++
+ 		// forcefully sets next_announce to the current time
+ 		void force_tracker_request(time_point, int tracker_idx, reannounce_flags_t flags);
+ 		void force_tracker_request_url(time_point, std::string const& url, reannounce_flags_t flags);
+diff --git a/src/bt_peer_connection.cpp b/src/bt_peer_connection.cpp
+index 02df322..b4923ad 100644
+--- a/src/bt_peer_connection.cpp
++++ b/src/bt_peer_connection.cpp
+@@ -1640,6 +1640,9 @@ namespace {
+ 				}
+ 				// to make sure we use the uTP protocol
+ 				p->supports_utp = true;
++				// only once, or a peer that can't be reached would be tried forever
++				if (!p->confirmed_supports_utp) t->clear_failcount(p);
++				p->confirmed_supports_utp = true;
+ 				// #error make sure we make this a connection candidate
+ 				// in case it has too many failures for instance
+ 				t->connect_to_peer(p, true);
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index e8ba4f5..600e8f2 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -3787,17 +3787,20 @@ namespace {
+ 		while (want_peers() && conns > 0)
+ 		{
+ 			TORRENT_ASSERT(m_connect_boost_counter > 0);
+-			--conns;
+-			--m_connect_boost_counter;
+ 			torrent_state st = get_peer_list_state();
+ 			torrent_peer* p = m_peer_list->connect_one_peer(m_ses.session_time(), &st);
+ 			peers_erased(st.erased);
+ 			inc_stats_counter(counters::connection_attempt_loops, st.loop_counter);
++			// The boost is for attempts only. The candidates left have to wait for
++			// their reconnect time, and looking for them again and again would use
++			// it all up (arvidn/libtorrent issue 9462)
+ 			if (p == nullptr)
+ 			{
+ 				update_want_peers();
+-				continue;
++				break;
+ 			}
++			--conns;
++			--m_connect_boost_counter;
+ 
+ #ifndef TORRENT_DISABLE_LOGGING
+ 			if (should_log())
+@@ -7617,8 +7620,7 @@ namespace {
+ 		{
+ 			if (settings().get_bool(settings_pack::enable_outgoing_utp)
+ 				&& (!settings().get_bool(settings_pack::enable_outgoing_tcp)
+-					|| peerinfo->supports_utp
+-					|| peerinfo->confirmed_supports_utp))
++					|| (peerinfo->confirmed_supports_utp && peerinfo->failcount % 2 == 0)))
+ 			{
+ 				sm = m_ses.utp_socket_manager();
+ 			}
+@@ -7695,10 +7697,89 @@ namespace {
+ 		}
+ 		}();
+ 
++		bool const is_tcp = std::get_if<tcp::socket>(&s.var()) != nullptr;
++		tcp::endpoint const ep = a;
+ 		if(!create_peer_connection(peerinfo, std::move(s), std::move(a)))
+ 			return false;
+ 
+-		return peerinfo->connection != nullptr;
++		if (peerinfo->connection == nullptr) return false;
++		if (is_tcp && peerinfo->supports_utp && !peerinfo->confirmed_supports_utp
++			&& settings().get_bool(settings_pack::enable_outgoing_utp))
++			start_utp_probe_timer(ep);
++		return true;
++	}
++
++	void torrent::start_utp_probe_timer(tcp::endpoint const& ep)
++	{
++		auto timer = std::make_shared<deadline_timer>(m_ses.get_context());
++		timer->expires_after(milliseconds(250));
++		std::weak_ptr<torrent> weak = shared_from_this();
++		timer->async_wait([timer, weak, ep](error_code const& e)
++		{
++			auto t = weak.lock();
++			if (!e && t) t->wrap(&torrent::utp_probe, ep);
++		});
++	}
++
++	torrent_peer* torrent::find_probed_peer(tcp::endpoint const& ep)
++	{
++		if (m_abort || !m_peer_list || is_paused()) return nullptr;
++		auto const range = m_peer_list->find_peers(ep.address());
++		auto const i = std::find_if(range.first, range.second
++			, [&](torrent_peer const* p) { return p->port == ep.port(); });
++		if (i == range.second) return nullptr;
++		// the TCP connection is there already
++		if ((*i)->connection
++			&& !static_cast<peer_connection*>((*i)->connection)->is_connecting()) return nullptr;
++		return *i;
++	}
++
++	void torrent::utp_probe(tcp::endpoint const& ep)
++	{
++		torrent_peer* p = find_probed_peer(ep);
++		if (p == nullptr || p->banned || !p->supports_utp || p->confirmed_supports_utp
++			|| !settings().get_bool(settings_pack::enable_outgoing_utp)) return;
++		// once per peer
++		p->supports_utp = false;
++
++		auto s = std::make_shared<aux::socket_type>(instantiate_connection(m_ses.get_context()
++			, m_ses.proxy(), nullptr, m_ses.utp_socket_manager(), true, false));
++		if (!is_utp(*s)) return;
++		error_code ec;
++		s->open(ep.protocol(), ec);
++		if (!ec) m_ses.bind_outgoing_socket(*s, ep.address(), ec);
++		if (ec) return;
++		std::weak_ptr<torrent> weak = shared_from_this();
++		s->async_connect(ep, [s, weak, ep](error_code const& e)
++		{
++			error_code ignore;
++			s->close(ignore);
++			auto t = weak.lock();
++			if (!e && t) t->wrap(&torrent::on_utp_probe, ep);
++		});
++	}
++
++	void torrent::on_utp_probe(tcp::endpoint const& ep)
++	{
++		torrent_peer* p = find_probed_peer(ep);
++		if (p == nullptr || p->banned || p->confirmed_supports_utp) return;
++		p->confirmed_supports_utp = true;
++		if (!settings().get_bool(settings_pack::enable_outgoing_utp)) return;
++		bool const had_connection = p->connection != nullptr;
++		if (had_connection)
++		{
++			static_cast<peer_connection*>(p->connection)->self()->disconnect(
++				errors::timed_out, operation_t::connect, peer_connection_interface::normal);
++			// the peer may have been erased from the list
++			p = find_probed_peer(ep);
++			if (p == nullptr || p->connection) return;
++		}
++		m_peer_list->set_failcount(p, 0);
++		update_want_peers();
++		if (!want_peers() || (!had_connection && m_ses.num_connections()
++			>= settings().get_int(settings_pack::connections_limit))) return;
++		if (!connect_to_peer(p, true)) m_peer_list->inc_failcount(p);
++		update_want_peers();
+ 	}
+ 
+ 	bool torrent::create_peer_connection(torrent_peer* peerinfo, aux::socket_type socket, tcp::endpoint endpoint)

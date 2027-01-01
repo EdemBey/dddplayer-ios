@@ -1,0 +1,6 @@
+build/
+.build/
+Torrent/libtorrent.xcframework/
+Torrent/include/
+xcuserdata/
+.DS_Store
