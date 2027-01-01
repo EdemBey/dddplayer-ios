@@ -175,6 +175,11 @@ final class LocalServer: @unchecked Sendable {
                 ], body: method == "HEAD" ? Data() : data)
             }
         }
+        if path == "/ts/torrents" {
+            // Any site in a browser can send a POST to this address
+            guard method == "POST", headers["origin"] ?? base == base else { return HTTPReply(status: 403) }
+            return await TorrentServer.shared.answer(body)
+        }
         if let reply = await Alloha.shared.route(path: path, params: params, headers: headers, base: base) {
             return reply
         }

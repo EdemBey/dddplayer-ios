@@ -95,6 +95,8 @@ final class Player: ObservableObject {
     private var addedSubtitles: [ExternalSubtitleTrack] = []
     private var torBoxRetried = false
     private var playingURL: URL?
+    /// Of the session, or of an item of Lampa's playlist (`TorrentServer`).
+    private weak var playing: Torrent?
     /// How many times in a row the position was seen to move: `.playing` alone comes before the first frame.
     private var movedSteps = 0, lastPosition = 0.0
     /// The video of the last load: a reload of it (another quality) keeps the delays.
@@ -289,6 +291,8 @@ final class Player: ObservableObject {
         cancelSources()
         music.stop()
         UIApplication.shared.isIdleTimerDisabled = true
+        ticker?.cancel()
+        playing = nil
         loading = Task {
             await previous?.value
             do {
@@ -298,22 +302,19 @@ final class Player: ObservableObject {
                 if Task.isCancelled || error is CancellationError { return }
                 // The engine throws before its new state gets to `changed(to:)`
                 if case .error = engine.state, recover() { return }
-                fail(session?.torrent?.error ?? engine.errorInfo.map(PlayerLogic.text(of:)) ?? error.localizedDescription)
+                fail(playing?.error ?? engine.errorInfo.map(PlayerLogic.text(of:)) ?? error.localizedDescription)
             }
         }
     }
 
     /// nil if the source is not a torrent.
     private func openTorrent(_ source: Source) async throws -> Torrent? {
+        await TorrentServer.shared.release()
         switch source {
         case .file: return nil
         case .torrentFile(let name): return try await Torrent.open(Library.torrentFiles.appending(path: name).path)
         case .link(let link):
-            if TorrentLogic.isMagnet(link) {
-                do { return try await Torrent.open(link) } catch let error as URLError where error.code == .timedOut {
-                    throw TorrentError(errorDescription: String(localized: "No one is sharing this torrent now, or there is no connection to the network"))
-                }
-            }
+            if TorrentLogic.isMagnet(link) { return try await TorrentServer.open(magnet: link) }
             guard let url = URL(string: link), TorrentLogic.isTorrentFile(url) else { return nil }
             return try await Torrent.open(Library.torrentFiles.appending(path: try await keepTorrentFile(url)).path)
         }
@@ -360,10 +361,14 @@ final class Player: ObservableObject {
     private func play(_ video: TorrentFile, of torrent: Torrent, title: String?) async throws {
         session?.file = video.id
         session?.title = title ?? session?.titles[video.id] ?? video.title
+        try await load(video, of: torrent, options: plainOptions(of: nil))
+    }
+
+    private func load(_ video: TorrentFile, of torrent: Torrent, options: LoadOptions) async throws {
         watch(torrent)
         let stream = try await Task.detached { try torrent.stream(video) }.value
         try Task.checkCancellation()
-        var options = plainOptions(of: nil)
+        var options = options
         // MPEG-PS has no list of tracks: the engine reads 50 MB before the first frame to find them.
         // shortcut: a track that first appears later is missing; VOB gets more as it may have subtitles
         switch (video.path as NSString).pathExtension.lowercased() {
@@ -401,6 +406,12 @@ final class Player: ObservableObject {
         }
         // `plainOptions` has those next to a file and the added ones
         options.externalSubtitles = subtitles + options.externalSubtitles
+        if let reference = TorrentServer.reference(item.url) {
+            let torrent = try await TorrentServer.shared.torrent(reference.hash)
+            try Task.checkCancellation()
+            guard let video = torrent.videos.first(where: { $0.id == reference.file }) else { throw URLError(.badURL) }
+            return try await load(video, of: torrent, options: options)
+        }
         try await load(Self.media(url), options: options)
     }
 
@@ -942,7 +953,7 @@ final class Player: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = true
         case .paused: UIApplication.shared.isIdleTimerDisabled = false
         case .error:
-            if failure == nil, !recover() { fail(session?.torrent?.error ?? engine.errorInfo.map(PlayerLogic.text(of:))) }
+            if failure == nil, !recover() { fail(playing?.error ?? engine.errorInfo.map(PlayerLogic.text(of:))) }
         case .ended:
             // A channel has no end: the connection is gone
             if engine.isLive || (item?.isLive == true && engine.duration <= 0) { return fail(nil) }
@@ -1048,6 +1059,7 @@ final class Player: ObservableObject {
     }
 
     private func watch(_ torrent: Torrent) {
+        playing = torrent
         ticker?.cancel()
         ticker = Task { [weak self] in
             while !Task.isCancelled {

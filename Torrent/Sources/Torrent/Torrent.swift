@@ -21,7 +21,7 @@ public final class Torrent: @unchecked Sendable {
     deinit { dt_close(handle) }
 
     /// Opens a magnet link or a .torrent file at a path and waits for the list of files.
-    public static func open(_ source: String) async throws -> Torrent {
+    public static func open(_ source: String, onPeers: (@Sendable (Int) -> Void)? = nil) async throws -> Torrent {
         // Caches: the system may clear it, and Apple TV has no other place to write to
         dt_start(URL.cachesDirectory.appending(path: "torrents").path)
         var message = [CChar](repeating: 0, count: 256)
@@ -38,6 +38,7 @@ public final class Torrent: @unchecked Sendable {
             let ready = dt_ready(handle)
             if ready > 0 { break }
             if ready < 0 { throw TorrentError(errorDescription: torrent.error) }
+            onPeers?(torrent.stats.peers)
             if ContinuousClock.now > deadline { throw URLError(.timedOut) }
             try await Task.sleep(for: .milliseconds(200))
         }

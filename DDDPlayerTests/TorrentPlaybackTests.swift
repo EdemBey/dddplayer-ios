@@ -67,3 +67,66 @@ private let torrents = (ProcessInfo.processInfo.environment["TORRENTS"] ?? "").s
         #expect(!videos.isEmpty, "\(name): videos")
     }
 }
+
+/// What the TorBox plugin of Lampa does without a TorBox key.
+@MainActor @Suite(.serialized) struct TorrentServerTests {
+    private func ask(_ body: [String: Any], origin: String? = nil) async throws -> (code: Int, answer: [String: Any]) {
+        let server = try #require(LocalServer.shared.start())
+        var request = URLRequest(url: server.appending(path: "ts/torrents"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let origin { request.setValue(origin, forHTTPHeaderField: "Origin") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+    }
+
+    @Test func refusesWhatIsNotATorrent() async throws {
+        #expect(try await ask(["action": "add", "link": "file:///etc/passwd"]).code == 400)
+        #expect(try await ask(["action": "get", "hash": "zz"]).code == 400)
+        #expect(try await ask(["action": "drop"]).code == 400)
+        #expect(try await ask(["action": "get", "hash": String(repeating: "a", count: 40)], origin: "https://example.com").code == 403)
+    }
+
+    @Test func addressOfAFile() throws {
+        let server = try #require(LocalServer.shared.start()).absoluteString, hash = String(repeating: "aB", count: 20)
+        let found = try #require(TorrentServer.reference("\(server)/ts/stream/%D0%90%20b.mkv?link=\(hash)&index=3&play"))
+        #expect(found.hash == hash.lowercased() && found.file == 2)
+        #expect(TorrentServer.reference("http://192.168.0.2:8090/stream/a.mkv?link=\(hash)&index=3&play") == nil)
+        #expect(TorrentServer.reference("\(server)/ts/stream/a.mkv?link=x&index=3") == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aClosedPlayerDoesNotWait() async throws {
+        let waiting = Task { try await TorrentServer.shared.torrent(String(repeating: "0", count: 39) + "1") }
+        try await Task.sleep(for: .seconds(1))
+        waiting.cancel()
+        let start = ContinuousClock.now
+        _ = await waiting.result
+        #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    /// TEST_RUNNER_TORRENTS: its magnets with a hexadecimal hash.
+    @Test(.enabled(if: torrents.contains { $0.hasPrefix("magnet:") }), .timeLimit(.minutes(3))) func playsForLampa() async throws {
+        let link = try #require(torrents.first { $0.hasPrefix("magnet:") })
+        let hash = try #require(link.firstMatch(of: /btih:([0-9a-fA-F]{40})/)).1
+        #expect(try await ask(["action": "add", "link": link, "title": "", "save_to_db": false]).code == 200)
+        var files: [[String: Any]] = []
+        for _ in 0..<90 where files.isEmpty {
+            files = try await ask(["action": "get", "hash": String(hash)]).answer["file_stats"] as? [[String: Any]] ?? []
+            try await Task.sleep(for: .seconds(1))
+        }
+        let id = try #require(files.first?["id"] as? Int), server = try #require(LocalServer.shared.baseURL)
+        let url = "\(server.absoluteString)/ts/stream/video?link=\(hash)&index=\(id)&play"
+        let player = Player()
+        player.engine.volume = 0
+        // The second time as after a return to the list
+        for _ in 0..<2 {
+            player.open(try #require(Playlist(json: #"{"title":"A"}"#, link: url)))
+            let start = ContinuousClock.now
+            while player.engine.state != .playing || player.engine.clock.currentTime < 0.5, player.failure == nil, ContinuousClock.now - start < .seconds(40) {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(player.failure == nil && player.engine.clock.currentTime >= 0.5 && player.stats != nil)
+            player.close()
+        }
+    }
+}
