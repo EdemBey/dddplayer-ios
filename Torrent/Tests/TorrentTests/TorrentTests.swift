@@ -13,6 +13,16 @@ import Testing
     #expect(TorrentLogic.parseTrackerList("udp://a:1/announce\n\nwss://b\r\n https://c/announce \n") == ["udp://a:1/announce", "https://c/announce"])
 }
 
+@Test func webSeedRootIsWhereTheSeedRedirects() throws {
+    let seed = try #require(URL(string: "https://archive.org/download/")), path = "My Film/Часть 1/a b.mp4"
+    func root(_ url: URL) -> String? { TorrentLogic.webSeedRoot(url, path: path, seed: seed) }
+    let server = try #require(URL(string: "https://dn1.archive.org/0/items/"))
+    #expect(root(server.appending(path: path)) == server.absoluteString)
+    #expect(root(seed.appending(path: path)) == nil) // no redirect
+    #expect(root(server.appending(path: "login.html")) == nil)
+    #expect(root(server.appending(path: path).appending(queryItems: [URLQueryItem(name: "token", value: "1")])) == nil)
+}
+
 @Test func badLinkIsRefused() async {
     await #expect(throws: TorrentError.self) { _ = try await Torrent.open("magnet:?dn=nothing") }
 }

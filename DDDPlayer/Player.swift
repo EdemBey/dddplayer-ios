@@ -309,7 +309,11 @@ final class Player: ObservableObject {
         case .file: return nil
         case .torrentFile(let name): return try await Torrent.open(Library.torrentFiles.appending(path: name).path)
         case .link(let link):
-            if TorrentLogic.isMagnet(link) { return try await Torrent.open(link) }
+            if TorrentLogic.isMagnet(link) {
+                do { return try await Torrent.open(link) } catch let error as URLError where error.code == .timedOut {
+                    throw TorrentError(errorDescription: String(localized: "No one is sharing this torrent now, or there is no connection to the network"))
+                }
+            }
             guard let url = URL(string: link), TorrentLogic.isTorrentFile(url) else { return nil }
             return try await Torrent.open(Library.torrentFiles.appending(path: try await keepTorrentFile(url)).path)
         }
@@ -317,7 +321,10 @@ final class Player: ObservableObject {
 
     private func keepTorrentFile(_ url: URL) async throws -> String {
         let (data, response) = try await URLSession.shared.data(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode ?? 200 == 200 else { throw URLError(.badServerResponse) }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 200
+        guard code == 200 else {
+            throw TorrentError(errorDescription: PlayerLogic.text(of: PlaybackErrorInfo(kind: .sourceRefused, message: "", underlyingCode: code)))
+        }
         return try Library.keepTorrentFile(data)
     }
 
@@ -356,7 +363,15 @@ final class Player: ObservableObject {
         watch(torrent)
         let stream = try await Task.detached { try torrent.stream(video) }.value
         try Task.checkCancellation()
-        try await load(.custom(TorrentReader(stream: stream)), options: plainOptions(of: nil))
+        var options = plainOptions(of: nil)
+        // MPEG-PS has no list of tracks: the engine reads 50 MB before the first frame to find them.
+        // shortcut: a track that first appears later is missing; VOB gets more as it may have subtitles
+        switch (video.path as NSString).pathExtension.lowercased() {
+        case "mpg", "mpeg": (options.probesize, options.maxAnalyzeDuration) = (8 << 20, 5_000_000)
+        case "vob": (options.probesize, options.maxAnalyzeDuration) = (24 << 20, 30_000_000)
+        default: break
+        }
+        try await load(.custom(TorrentReader(stream: stream)), options: options)
     }
 
     /// The video of the playlist: its own headers and subtitles, the quality and the voiceover of the earlier videos.
@@ -517,8 +532,8 @@ final class Player: ObservableObject {
         case .link(let link):
             if TorrentLogic.isMagnet(link) { return (link, nil) }
             guard let url = URL(string: link), TorrentLogic.isTorrentFile(url) else { return nil }
-            let (data, _) = try await URLSession.shared.data(from: url)
-            return (nil, (url.lastPathComponent, data))
+            let name = try await keepTorrentFile(url)
+            return (nil, (url.lastPathComponent, try Data(contentsOf: Library.torrentFiles.appending(path: name))))
         }
     }
 

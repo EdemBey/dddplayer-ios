@@ -93,6 +93,8 @@ enum Library {
 
     /// Keeps a copy and returns its name.
     static func keepTorrentFile(_ data: Data) throws -> String {
+        // Bencode of a dictionary; a tracker that wants a login answers with a page
+        guard data.first == UInt8(ascii: "d") else { throw TorrentError(errorDescription: String(localized: "This is not a torrent file. The site may require signing in.")) }
         let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".torrent"
         try FileManager.default.createDirectory(at: torrentFiles, withIntermediateDirectories: true)
         try data.write(to: torrentFiles.appending(path: name), options: .atomic)

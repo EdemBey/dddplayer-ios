@@ -244,7 +244,9 @@ void dt_start(const char *dir) {
     s.set_int(sp::max_queued_disk_bytes, int(16 * kMB));
     s.set_bool(sp::smooth_connects, false);
     s.set_bool(sp::prioritize_partial_pieces, true);
-    s.set_bool(sp::strict_end_game_mode, true);
+    // The last block of the piece being read is asked from idle peers too, not only from the slow one that has it:
+    // the first megabyte after a seek came in 1-2 s instead of 1-9 s. It costs some blocks downloaded twice
+    s.set_bool(sp::strict_end_game_mode, false);
     // The default maps whole files into memory: iOS has not enough address space for a 60 GB one
     params.disk_io_constructor = lt::posix_disk_io_constructor;
     session = new lt::session(std::move(params));
@@ -298,6 +300,24 @@ void dt_add_trackers(dt_torrent *torrent, const char *const *urls, int count) {
         known.emplace_back(urls[i]);
         t.handle.add_tracker(lt::announce_entry(urls[i]));
     }
+}
+
+bool dt_web_seed(dt_torrent *torrent, int index, char *url, size_t url_size) {
+    Lock lock(mutex);
+    if (!torrent->t->handle.is_valid()) return false;
+    auto const seeds = torrent->t->handle.url_seeds();
+    if (index < 0 || size_t(index) >= seeds.size()) return false;
+    copy(*std::next(seeds.begin(), index), url, url_size);
+    return true;
+}
+
+void dt_add_web_seed(dt_torrent *torrent, const char *url) {
+    Lock lock(mutex);
+    Torrent &t = *torrent->t;
+    auto &known = t.source.url_seeds;
+    if (!t.handle.is_valid() || std::find(known.begin(), known.end(), url) != known.end()) return;
+    known.emplace_back(url);
+    t.handle.add_url_seed(url);
 }
 
 int dt_ready(dt_torrent *torrent) {

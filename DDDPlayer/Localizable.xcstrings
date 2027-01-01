@@ -8375,6 +8375,62 @@
           }
         }
       }
+    },
+    "This is not a torrent file. The site may require signing in.": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гэта не торэнт-файл. Магчыма, сайт патрабуе ўваходу."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это не торрент-файл. Возможно, сайт требует входа."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Це не торент-файл. Можливо, сайт вимагає входу."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是种子文件。网站可能需要登录。"
+          }
+        }
+      }
+    },
+    "No one is sharing this torrent now, or there is no connection to the network": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гэту раздачу зараз ніхто не раздае, або няма злучэння з сеткай"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эту раздачу сейчас никто не раздаёт, или нет соединения с сетью"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цю роздачу зараз ніхто не роздає, або немає з’єднання з мережею"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前没有人分享此种子，或网络未连接"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

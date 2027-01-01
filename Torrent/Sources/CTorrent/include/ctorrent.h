@@ -27,6 +27,9 @@ void dt_reopen_network(void);
 // source is a magnet link or a path of a .torrent file. NULL and a message on failure.
 dt_torrent *dt_add(const char *source, char *error, size_t error_size);
 void dt_add_trackers(dt_torrent *torrent, const char *const *urls, int count);
+// Copies the address of a web seed (an HTTP copy of the files), false if there is no such one.
+bool dt_web_seed(dt_torrent *torrent, int index, char *url, size_t url_size);
+void dt_add_web_seed(dt_torrent *torrent, const char *url);
 // 1: the list of files is known, 0: not yet, -1: failed.
 int dt_ready(dt_torrent *torrent);
 int dt_file_count(dt_torrent *torrent);

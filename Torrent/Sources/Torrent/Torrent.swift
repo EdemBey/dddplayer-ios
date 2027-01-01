@@ -46,7 +46,40 @@ public final class Torrent: @unchecked Sendable {
             let size = dt_file(handle, Int32(index), &path, path.count)
             return TorrentFile(id: index, path: string(path), size: size)
         })
+        // A torrent of one file has no pieces shared by files
+        if let video = torrent.videos.first, dt_file_count(handle) > 1 {
+            for seed in torrent.webSeeds.prefix(4).compactMap(URL.init) where seed.scheme?.hasPrefix("http") == true {
+                Task.detached { [weak torrent] in
+                    for _ in 0..<3 where torrent != nil {
+                        guard let answered = await answer(of: seed, path: video.path) else {
+                            try? await Task.sleep(for: .seconds(3))
+                            continue
+                        }
+                        if let root = TorrentLogic.webSeedRoot(answered, path: video.path, seed: seed) { torrent?.addWebSeed(root) }
+                        break
+                    }
+                }
+            }
+        }
         return torrent
+    }
+
+    private var webSeeds: [String] {
+        var url = [CChar](repeating: 0, count: 2048), seeds: [String] = []
+        while dt_web_seed(handle, Int32(seeds.count), &url, url.count) { seeds.append(Self.string(url)) }
+        return seeds
+    }
+
+    private func addWebSeed(_ url: String) { dt_add_web_seed(handle, url) }
+
+    /// Where a web seed has the file after its redirects (archive.org). libtorrent follows a redirect for one file only and then never
+    /// asks for a piece shared with the next file: the video would wait for its first piece forever.
+    private static func answer(of seed: URL, path: String) async -> URL? {
+        var request = URLRequest(url: seed.appending(path: path), timeoutInterval: 15)
+        request.httpMethod = "HEAD"
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return response.url
     }
 
     /// iOS closes the sockets of a suspended app.

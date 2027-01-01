@@ -24,6 +24,14 @@ public enum TorrentLogic {
             .filter { $0.hasPrefix("udp://") || $0.hasPrefix("http://") || $0.hasPrefix("https://") }
     }
 
+    /// The folder with the torrent's files on the server that answered for `path`, nil if the seed has not redirected.
+    static func webSeedRoot(_ answered: URL, path: String, seed: URL) -> String? {
+        guard answered.absoluteString != seed.appending(path: path).absoluteString else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
+        guard answered.query == nil, answered.pathComponents.suffix(parts.count) == parts[...] else { return nil }
+        return parts.reduce(answered) { url, _ in url.deletingLastPathComponent() }.absoluteString
+    }
+
     private static let videoExtensions: Set<String> = [
         "mkv", "mp4", "m4v", "mov", "avi", "webm", "ts", "m2ts", "mts", "mpg", "mpeg", "vob", "wmv", "flv", "3gp",
         "3gpp", "ogv", "divx",
