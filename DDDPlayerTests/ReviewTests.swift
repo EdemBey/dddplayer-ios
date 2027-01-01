@@ -10,6 +10,7 @@ import Testing
     let playlist = Playlist.fromM3u(entries, start: 0)
     #expect(playlist.items.map { $0.headers ?? [:] } == [["User-Agent": "One"], [:], [:], [:]] && playlist.headers.isEmpty)
     #expect(!M3uParser.isPlaylist("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.ts"))
+    #expect(M3uParser.isList("http://a/1.mp4\nhttp://a/2.mp4") && !M3uParser.isList("#EXTM3U\n#EXT-X-VERSION:3\nhttp://a/1.m3u8") && !M3uParser.isList("<html>"))
 }
 
 @Test func badNumbersDoNotCrash() throws {
@@ -64,6 +65,20 @@ func brokenQualityGoesBack() async throws {
     for _ in 0..<200 where player.engine.state != .playing || player.item?.url != link { try await Task.sleep(for: .milliseconds(100)) }
     #expect(player.engine.state == .playing && player.item?.url == link && player.failure == nil)
     #expect(player.engine.playbackRate == 1.5, "the speed stays")
+    player.close()
+}
+
+/// When neither the chosen quality nor the one before it opens, the user gets an error, not endless attempts: TEST_RUNNER_VIDEO=<link to a video>
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["VIDEO"] != nil), .timeLimit(.minutes(1)))
+func aQualityThatNeverPlaysEndsInAnError() async throws {
+    let link = try #require(ProcessInfo.processInfo.environment["VIDEO"])
+    let player = Player()
+    let json = "{\"url\":\"\(link)x\",\"quality\":[{\"name\":\"1080p\",\"url\":\"\(link)y\"},{\"name\":\"720p\",\"url\":\"\(link)x\"}]}"
+    player.open(try #require(Playlist(json: json, link: link + "x"))) { _ in }
+    player.select(try #require(player.qualities.first))
+    for _ in 0..<200 where player.failure == nil { try await Task.sleep(for: .milliseconds(100)) }
+    #expect(player.failure != nil && player.item?.url == link + "x")
     player.close()
 }
 

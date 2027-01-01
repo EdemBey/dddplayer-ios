@@ -95,6 +95,8 @@ final class Player: ObservableObject {
     private var addedSubtitles: [ExternalSubtitleTrack] = []
     private var torBoxRetried = false
     private var playingURL: URL?
+    /// How many times in a row the position was seen to move: `.playing` alone comes before the first frame.
+    private var movedSteps = 0, lastPosition = 0.0
     /// The video of the last load: a reload of it (another quality) keeps the delays.
     private var loadedVideo: String?
 
@@ -197,6 +199,8 @@ final class Player: ObservableObject {
         guard let session else { return }
         savePosition()
         addedSubtitles = []
+        // They are about the previous video
+        (qualityBefore, torBoxRetried) = (nil, false)
         if let video = session.torrent?.videos.first(where: { $0.id == episode.id }), let torrent = session.torrent {
             run { [self] in try await play(video, of: torrent, title: nil) }
         } else if session.playlist != nil {
@@ -236,7 +240,8 @@ final class Player: ObservableObject {
             if let reference = TorBox.reference(item.url) { TorBox.forget(torrent: reference.torrent, file: reference.file) }
             return run { [self] in try await playItem(session.file) }
         }
-        open(session.source, title: session.title, file: session.file)
+        // Before the torrent is known, `file` is not a choice yet
+        open(session.source, title: session.title, file: session.torrent == nil ? nil : session.file)
     }
 
     func close() {
@@ -752,6 +757,10 @@ final class Player: ObservableObject {
     private func watchPosition() {
         guard session != nil, engine.state == .playing || engine.state == .paused else { return skippableChanged(nil) }
         let position = engine.clock.currentTime
+        if position > lastPosition { movedSteps += 1 }
+        lastPosition = position
+        // Three seconds of playback: the video works, its next error starts the attempts anew
+        if movedSteps == 12 { (qualityBefore, torBoxRetried) = (nil, false) }
         // While the user seeks, the position is on its way; while the user is asked about the position, nothing is skipped
         if seekTarget == nil, resumeQuestion == nil {
             let enabled = Set(zip([Settings.Key.autoSkipOpening, .autoSkipEnding, .autoSkipRecap, .autoSkipPreview], [Segment.Kind.op, .ed, .recap, .preview]).filter { Settings.bool($0.0) }.map(\.1))
@@ -814,6 +823,7 @@ final class Player: ObservableObject {
 
     /// What belongs to one video only.
     private func resetVideo() {
+        (movedSteps, lastPosition) = (0, 0)
         videoLoaded = false
         audioResolved = false
         subtitlesResolved = false
@@ -915,13 +925,12 @@ final class Player: ObservableObject {
         switch state {
         case .playing:
             UIApplication.shared.isIdleTimerDisabled = true
-            (qualityBefore, torBoxRetried) = (nil, false)
         case .paused: UIApplication.shared.isIdleTimerDisabled = false
         case .error:
             if failure == nil, !recover() { fail(session?.torrent?.error ?? engine.errorInfo?.message) }
         case .ended:
             // A channel has no end: the connection is gone
-            if item?.isLive == true { return fail(nil) }
+            if engine.isLive || (item?.isLive == true && engine.duration <= 0) { return fail(nil) }
             savePosition()
             if let next = neighbour(1) { play(next) } else { close() }
         default: break
@@ -944,6 +953,8 @@ final class Player: ObservableObject {
             run { [self] in try await playItem(index) }
         } else if let info = engine.errorInfo, [.nativeItemFailed, .softwarePipelineFailed, .dolbyVisionRequiresHardware].contains(info.kind), let lower = lowerQuality {
             // A quality the device cannot decode (4K in the simulator, Dolby Vision without hardware): try the next one down
+            // The quality the user chose would be put back by `carryOver`
+            if preferredQuality != nil { preferredQuality = lower.name }
             switchQuality(lower)
         } else {
             return false
@@ -986,7 +997,7 @@ final class Player: ObservableObject {
 
     func savePosition() {
         // While the user is asked about the saved position, it must not be lost
-        guard let session, resumeQuestion == nil, engine.duration > 0, engine.clock.currentTime > 0 else { return }
+        guard let session, videoLoaded, resumeQuestion == nil, engine.duration > 0, engine.clock.currentTime > 0 else { return }
         if var item {
             (item.position, item.duration) = (engine.clock.currentTime, engine.duration)
             onWatched?(item)

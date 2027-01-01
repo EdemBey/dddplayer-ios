@@ -294,7 +294,7 @@ enum DlnaClient {
                 return (1...254).map { "\(prefix).\($0)" }
             }
             let requests = DlnaLogic.searchTargets.map { Data(DlnaLogic.searchRequest(target: $0).utf8) }
-            for target in targets {
+            func ask() { for target in targets {
                 var address = sockaddr_in()
                 address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
                 address.sin_family = sa_family_t(AF_INET)
@@ -309,11 +309,15 @@ enum DlnaClient {
                         }
                     }
                 }
-            }
+            } }
+            ask()
             var found = Set<String>()
             var buffer = [UInt8](repeating: 0, count: 8192)
-            let end = ContinuousClock.now + timeout
+            let end = ContinuousClock.now + timeout, second = ContinuousClock.now + timeout / 3
+            var askedAgain = false
             while ContinuousClock.now < end {
+                // UDP gets lost, and the first round goes nowhere while iOS asks the user about the local network
+                if !askedAgain, ContinuousClock.now > second { askedAgain = true; ask() }
                 let count = recv(handle, &buffer, buffer.count, 0)
                 if count > 0, let location = DlnaLogic.parseLocation(String(decoding: buffer.prefix(count), as: UTF8.self)) { found.insert(location) }
             }

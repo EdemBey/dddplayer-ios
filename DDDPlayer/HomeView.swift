@@ -337,7 +337,7 @@ struct HomeView: View {
         }
         Task {
             do {
-                guard let content = try await M3uParser.download(url), M3uParser.isPlaylist(content) else {
+                guard let content = try await M3uParser.download(url), M3uParser.isList(content) else {
                     // The video itself, or an HLS stream
                     return player.open(link: url.absoluteString, title: saved.name)
                 }

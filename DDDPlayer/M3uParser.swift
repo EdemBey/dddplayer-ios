@@ -54,6 +54,13 @@ enum M3uParser {
         return hasExtInf
     }
 
+    /// A plain list of links has no `#EXTINF`; an HLS playlist has its own tags.
+    static func isList(_ content: String) -> Bool {
+        if isPlaylist(content) { return true }
+        let links = lines(content).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("#") && !$0.isEmpty }
+        return !content.lowercased().contains("#ext-x-") && !links.isEmpty && links.allSatisfy(Playlist.isWeb)
+    }
+
     static func parse(_ content: String, baseURL: URL?, parentHeaders: [String: String] = [:]) -> [M3uItem] {
         var items: [M3uItem] = []
         var title: String?
