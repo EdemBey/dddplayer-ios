@@ -246,7 +246,8 @@ private let hideableButtons: [(String, String)] = {
         ("Rotate", "rotate"), ("Previous chapter", "chapter_prev"), ("Next chapter", "chapter_next"),
     ]
     #if os(tvOS)
-    return all.filter { !["pip", "rotate"].contains($0.1) }
+    // These two are the buttons of the playlist there
+    return all.filter { !["pip", "rotate", "chapter_prev", "chapter_next"].contains($0.1) } + [("Previous video", "chapter_prev"), ("Next video", "chapter_next")]
     #else
     return all
     #endif

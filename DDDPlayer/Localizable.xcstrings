@@ -4097,7 +4097,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Вернуть значения по умолчанию. История, плейлисты, сетевые папки и настройки отдельных видео сохранятся"
+            "value": "Вернуть значения по умолчанию. История, плейлисты, сетевые папки и настройки отдельных видео сохранятся."
           }
         },
         "uk": {
@@ -7709,7 +7709,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "С ключом TorBox торренты играют через TorBox. Ключи хранятся в Связке ключей этого устройства."
+            "value": "С ключом TorBox торренты воспроизводятся через TorBox. Ключи хранятся в Связке ключей этого устройства."
           }
         },
         "uk": {
@@ -8316,6 +8316,62 @@
           "stringUnit": {
             "state": "translated",
             "value": "格式不受支持或文件已损坏"
+          }
+        }
+      }
+    },
+    "Previous video": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папярэдняе відэа"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предыдущее видео"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попереднє відео"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个视频"
+          }
+        }
+      }
+    },
+    "Next video": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Наступнае відэа"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Следующее видео"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Наступне відео"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个视频"
           }
         }
       }

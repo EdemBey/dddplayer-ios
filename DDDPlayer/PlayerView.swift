@@ -78,6 +78,15 @@ struct PlayerView: View {
             Group {
                 Color.black
                 surface
+                #if os(tvOS)
+                // Under the subtitles: they stay as bright as they were
+                if (showsControls || showsInfo), player.resumeQuestion == nil, player.failure == nil {
+                    LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .black.opacity(0.45), location: 0.14), .init(color: .clear, location: 0.3),
+                                           .init(color: .clear, location: 0.45), .init(color: .black.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+                #endif
                 SubtitleOverlay(engine: engine, clock: engine.clock, delay: player.subtitleDelay,
                                 bottomInset: subtitleInset)
                 Color.black.opacity(isDimmed ? Double(Settings.int(.pauseDim)) / 100 : 0).allowsHitTesting(false)
@@ -469,11 +478,6 @@ struct PlayerView: View {
     private var overlayTV: some View {
         ZStack(alignment: .bottomTrailing) {
             if (showsControls || showsInfo), player.resumeQuestion == nil {
-                LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .black.opacity(0.45), location: 0.14), .init(color: .clear, location: 0.3),
-                                       .init(color: .clear, location: 0.45), .init(color: .black.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
                 PlayerClockView(engine: engine, clock: engine.clock)
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)

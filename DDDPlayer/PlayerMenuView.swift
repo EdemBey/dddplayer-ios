@@ -225,7 +225,11 @@ struct PlayerMenuView: View {
                 }
             }
             Section {
-                Button(action: onFindSubtitles) { Label("Find subtitles…", systemImage: "magnifyingglass") }.menuRow()
+                #if os(tvOS)
+                Button("Find subtitles…", action: onFindSubtitles).menuRow()
+                #else
+                Button(action: onFindSubtitles) { Label("Find subtitles…", systemImage: "magnifyingglass") }
+                #endif
                 link(.subtitleDelay, "Subtitle delay", detail: PlayerLogic.delayText(player.subtitleDelay))
             }
         }

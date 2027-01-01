@@ -173,7 +173,7 @@ struct TVTileLabel: View {
             Image(systemName: icon).font(.system(size: 44, weight: .medium)).foregroundStyle(tint)
             Spacer(minLength: 0)
             title.font(.system(size: 29, weight: .semibold)).lineLimit(2)
-            if let detail { Text(verbatim: detail).font(.system(size: 23)).foregroundStyle(.secondary).lineLimit(1) }
+            if let detail { Text(verbatim: detail).font(.system(size: 23)).foregroundStyle(.white.opacity(isFocused ? 0.85 : 0.6)).lineLimit(1) }
         }
         .padding(24)
         .frame(width: 340, height: 220, alignment: .leading)

@@ -87,8 +87,8 @@ struct PlayerBarTV: View {
         let hidden = PlayerLogic.buttons(.hiddenButtons)
         let hasEpisodes = (player.session?.episodes.count ?? 0) > 1
         return HStack(spacing: 20) {
-            if hasEpisodes, !hidden.contains("chapter_prev") { step(-1, "Previous", "backward.end.fill") }
-            if hasEpisodes, !hidden.contains("chapter_next") { step(1, "Next", "forward.end.fill") }
+            if hasEpisodes, !hidden.contains("chapter_prev") { step(-1, "Previous video", "backward.end.fill") }
+            if hasEpisodes, !hidden.contains("chapter_next") { step(1, "Next video", "forward.end.fill") }
             if hasEpisodes { button(.playlist, "Playlist", "list.bullet") }
             if !player.chapters.isEmpty { button(.chapters, "Chapters", "bookmark") }
             if player.qualities.count > 1, !hidden.contains("quality") {
