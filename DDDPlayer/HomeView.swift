@@ -736,9 +736,6 @@ private struct DlnaBrowseView: View {
             Playlist.Item(
                 url: video.url ?? "",
                 title: video.title,
-                hash: nil,
-                position: 0,
-                qualities: [],
                 subtitles: video.subtitleUrls.map { url in
                     Playlist.Subtitles(name: URL(string: url)?.lastPathComponent ?? "", url: url)
                 }

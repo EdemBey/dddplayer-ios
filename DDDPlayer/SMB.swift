@@ -122,7 +122,7 @@ enum SmbBrowser {
             let entries = files
                 .filter { $0.name != "." && $0.name != ".." }
                 .map { SmbEntry(name: $0.name, isDirectory: $0.isDirectory, size: Int64($0.size)) }
-            try? await client.logoff()
+            _ = try? await client.logoff()
             client.session.disconnect()
             return entries
         } catch {

@@ -72,14 +72,6 @@ enum HomePosters {
 }
 
 extension Playlist {
-    /// Playlist built by the start screen (M3U, folder, DLNA).
-    init(items: [Playlist.Item], start: Int = 0, headers: [String: String] = [:]) {
-        self.items = items
-        self.start = max(0, min(start, items.count - 1))
-        self.headers = headers
-        isOwn = true
-    }
-
     /// Converts parsed M3U entries; the selected entry's options become the request headers.
     static func fromM3u(_ entries: [M3uItem], start: Int) -> Playlist {
         let items = entries.map { entry -> Item in

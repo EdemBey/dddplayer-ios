@@ -121,11 +121,11 @@ func playsPlaylistWithSegmentsAndAsksToResume() async throws {
     player.close()
 }
 
-/// A folder played as a list is in the history file by file: TEST_RUNNER_VIDEOS=<folder with 1.mkv and 2.mkv of 30 s or more> xcodebuild test ...
+/// A folder played as a list is in the history file by file: TEST_RUNNER_FOLDER=<folder with 1.mkv and 2.mkv of 30 s or more> xcodebuild test ...
 @MainActor
-@Test(.enabled(if: ProcessInfo.processInfo.environment["VIDEOS"] != nil), .timeLimit(.minutes(2)))
+@Test(.enabled(if: ProcessInfo.processInfo.environment["FOLDER"] != nil), .timeLimit(.minutes(2)))
 func folderGoesToTheHistory() async throws {
-    let folder = URL(filePath: try #require(ProcessInfo.processInfo.environment["VIDEOS"]))
+    let folder = URL(filePath: try #require(ProcessInfo.processInfo.environment["FOLDER"]))
     let files = ["1.mkv", "2.mkv"].map { folder.appending(path: $0) }
     func wait(_ what: String, _ condition: () -> Bool) async throws {
         for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(100)) }

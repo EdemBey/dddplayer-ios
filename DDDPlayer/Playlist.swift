@@ -62,8 +62,11 @@ struct Playlist {
     /// Made by the app itself (folder, M3U, SMB, DLNA), not by a page: files are allowed, the positions go to the history.
     var isOwn = false
 
-    init(items: [Item], start: Int, headers: [String: String] = [:]) {
-        (self.items, self.start, self.headers) = (items, start, headers)
+    init(items: [Item], start: Int = 0, headers: [String: String] = [:]) {
+        self.items = items
+        self.start = max(0, min(start, items.count - 1))
+        self.headers = headers
+        isOwn = true
     }
 
     init?(json: String, link: String) {
