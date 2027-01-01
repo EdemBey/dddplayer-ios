@@ -91,7 +91,9 @@ struct DeviceInfoView: View {
         ScrollView {
             Text(report)
                 .font(.system(.footnote, design: .monospaced))
+                #if os(iOS)
                 .textSelection(.enabled)
+                #endif
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
         }
