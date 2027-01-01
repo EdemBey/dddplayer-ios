@@ -22,13 +22,13 @@
 			dependencies = ();
 			fileSystemSynchronizedGroups = (A00000000000000000000001);
 			name = DDDPlayer;
-			packageProductDependencies = (C00000000000000000000003, C00000000000000000000004);
+			packageProductDependencies = (C00000000000000000000003, C00000000000000000000004, C00000000000000000000007);
 			productName = DDDPlayer;
 			productReference = A00000000000000000000004;
 			productType = "com.apple.product-type.application";
 		};
 		B00000000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-		B00000000000000000000003 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (C00000000000000000000005, C00000000000000000000006, B00000000000000000000010); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000003 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (C00000000000000000000005, C00000000000000000000006, C00000000000000000000008, B00000000000000000000010); runOnlyForDeploymentPostprocessing = 0; };
 		B00000000000000000000004 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 
 		B00000000000000000000011 /* DDDPlayerTests */ = {
@@ -54,6 +54,8 @@
 		C00000000000000000000004 = {isa = XCSwiftPackageProductDependency; package = C00000000000000000000002; productName = AetherEngine; };
 		C00000000000000000000005 = {isa = PBXBuildFile; productRef = C00000000000000000000003; };
 		C00000000000000000000006 = {isa = PBXBuildFile; productRef = C00000000000000000000004; };
+		C00000000000000000000007 = {isa = XCSwiftPackageProductDependency; package = C00000000000000000000002; productName = AetherEngineSMB; };
+		C00000000000000000000008 = {isa = PBXBuildFile; productRef = C00000000000000000000007; };
 		B00000000000000000000010 = {isa = PBXBuildFile; fileRef = A00000000000000000000010; };
 
 		D00000000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (D00000000000000000000011, D00000000000000000000012); defaultConfigurationName = Release; };
