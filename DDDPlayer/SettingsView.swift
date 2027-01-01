@@ -423,16 +423,16 @@ private struct SubtitlePreview: View {
         }
     }
 
-    private var styled: some View {
+    private var styled: AnyView {
         let base = Text(text).foregroundColor(colorFromARGB(textColor))
         let outline = colorFromARGB(edgeColor)
         // Outline/drop shadow are approximated with layered shadows.
         switch edge {
-        case 1: return base.shadow(color: outline, radius: 1).shadow(color: outline, radius: 0.5)
-        case 2: return base.shadow(color: outline, radius: 0, x: 1.5, y: 2)
-        case 3: return base.shadow(color: outline, radius: 0, x: 1, y: 1).shadow(color: outline, radius: 0, x: -1, y: -1)
-        case 4: return base.shadow(color: outline, radius: 0, x: -1, y: 1).shadow(color: outline, radius: 0, x: 1, y: -1)
-        default: return base
+        case 1: return AnyView(base.shadow(color: outline, radius: 1).shadow(color: outline, radius: 0.5))
+        case 2: return AnyView(base.shadow(color: outline, radius: 0, x: 1.5, y: 2))
+        case 3: return AnyView(base.shadow(color: outline, radius: 0, x: 1, y: 1).shadow(color: outline, radius: 0, x: -1, y: -1))
+        case 4: return AnyView(base.shadow(color: outline, radius: 0, x: -1, y: 1).shadow(color: outline, radius: 0, x: 1, y: -1))
+        default: return AnyView(base)
         }
     }
 }
