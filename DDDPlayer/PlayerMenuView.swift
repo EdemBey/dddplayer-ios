@@ -57,7 +57,7 @@ struct PlayerMenuView: View {
             switch page {
             case .main: main
             case .speed: speed
-            case .customSpeed: CustomSpeedPage(engine: engine, close: close)
+            case .customSpeed: CustomSpeedPage(player: player, engine: engine, close: close)
             case .audio: audio
             case .audioDelay: DelayPage(value: $player.audioDelay, limit: 2, scale: -2...2)
             case .subtitles: subtitles
@@ -126,7 +126,7 @@ struct PlayerMenuView: View {
             ForEach(PlayerLogic.speeds, id: \.self) { value in
                 row(PlayerLogic.speedText(value), detail: abs(defaultSpeed - value) < 0.001 ? String(localized: "Default") : nil,
                     isOn: abs(engine.playbackRate - value) < 0.001) {
-                    engine.setRate(value)
+                    player.setSpeed(value)
                     close()
                 }
                 .disabled(value > engine.maxSupportedRate)
@@ -289,6 +289,7 @@ private struct LevelControl: View {
 }
 
 private struct CustomSpeedPage: View {
+    let player: Player
     @ObservedObject var engine: AetherEngine
     let close: () -> Void
     @State private var speed = Double(PlayerLogic.normalized(speed: 1))
@@ -300,14 +301,14 @@ private struct CustomSpeedPage: View {
                      text: String(localized: "Custom: \(PlayerLogic.speedText(Float(speed)))")) {
             // The engine silences the sound for a moment at every change: only the final value goes to it
             let value = PlayerLogic.normalized(speed: Float(speed))
-            engine.setRate(value)
+            player.setSpeed(value)
             UserDefaults.standard.set(Double(value), forKey: Settings.Key.customSpeed.rawValue)
         }
         .onAppear {
             let current = PlayerLogic.isPreset(engine.playbackRate) ? Float(Settings.double(.customSpeed)) : engine.playbackRate
             speed = Double(PlayerLogic.normalized(speed: current))
             // Opening the row applies the saved custom speed, as in the Android menu
-            engine.setRate(PlayerLogic.normalized(speed: current))
+            player.setSpeed(PlayerLogic.normalized(speed: current))
         }
     }
 }

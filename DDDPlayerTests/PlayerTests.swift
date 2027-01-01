@@ -68,6 +68,8 @@ func playsEpisodesAndResumes() async throws {
     player.close()
 }
 
+/// One at a time: they change the same settings.
+@Suite(.serialized) struct PlaybackTests {
 /// Plays a video of a playlist with what Lampa sends beside it: TEST_RUNNER_VIDEO=<link to a video of 10 s or more> xcodebuild test ...
 @MainActor
 @Test(.enabled(if: ProcessInfo.processInfo.environment["VIDEO"] != nil), .timeLimit(.minutes(2)))
@@ -159,4 +161,5 @@ func folderGoesToTheHistory() async throws {
     try await wait("goes on in the list") { player.engine.state == .playing && player.engine.clock.currentTime >= 20 }
     player.close()
     #expect(player.failure == nil)
+}
 }

@@ -95,7 +95,9 @@ struct PlayerTimelineView: View {
     }
 
     static func format(_ seconds: Double) -> String {
-        Duration.seconds(seconds.isFinite ? max(0, seconds) : 0)
+        // A page may send any number, and `Duration` traps on a huge one
+        let seconds = seconds.isFinite ? min(max(0, seconds), 359_999) : 0
+        return Duration.seconds(seconds)
             .formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
     }
 

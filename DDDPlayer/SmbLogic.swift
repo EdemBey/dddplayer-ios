@@ -22,7 +22,8 @@ extension SmbAddress {
     /// The reverse of `url`: names with spaces, "#" and "%" come back as they were.
     init?(url: URL) {
         let parts = url.pathComponents.filter { $0 != "/" }
-        guard url.scheme?.lowercased() == "smb", let host = url.host(percentEncoded: false), let share = parts.first else { return nil }
+        guard url.scheme?.lowercased() == "smb", let host = url.host(percentEncoded: false), let share = parts.first,
+              (1...65535).contains(url.port ?? 445) else { return nil }
         self.init(host: host, port: url.port, share: share, path: parts.dropFirst().joined(separator: "/"))
     }
 }
@@ -47,7 +48,8 @@ enum SmbLogic {
                 host = String(hostPart[..<colon])
             }
         }
-        guard !host.isEmpty else { return nil }
+        // The SMB client crashes on a port that is not one
+        guard !host.isEmpty, (1...65535).contains(port ?? 445) else { return nil }
         return SmbAddress(host: host, port: port, share: parts[1], path: parts.dropFirst(2).joined(separator: "/"))
     }
 
@@ -56,6 +58,13 @@ enum SmbLogic {
         let port = address.port.map { ":\($0)" } ?? ""
         let path = address.path.isEmpty ? "" : "/\(address.path)"
         return "smb://\(address.host)\(port)/\(address.share)\(path)"
+    }
+
+    /// `DOMAIN\user` in the field of the user is both, unless the domain has its own field filled.
+    static func account(user: String, domain: String) -> (user: String, domain: String) {
+        let user = user.trimmingCharacters(in: .whitespacesAndNewlines), domain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = user.split(separator: "\\", maxSplits: 1).map(String.init)
+        return domain.isEmpty && parts.count == 2 ? (parts[1], parts[0]) : (user, domain)
     }
 
     static func childPath(_ path: String, _ name: String) -> String {

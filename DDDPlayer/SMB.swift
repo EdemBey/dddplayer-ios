@@ -140,11 +140,24 @@ enum SMBFiles {
         let password = saved.map { SmbServers.password(for: $0.id) } ?? ""
         let domain = saved?.domain ?? ""
         guard let url = address.url else { throw SmbBrowser.Failure(message: String(localized: "This link is not supported")) }
-        let connection = try await SMBConnection.connect(
-            server: url, share: address.share, path: address.path,
-            user: user, password: password, domain: domain
-        )
-        // Ordinary media file, not an ISO/UDF disc image.
-        return .custom(SMBIOReader(source: connection, discImageProbeEnabled: false))
+        // `connect` does not listen to the cancellation: the next video would wait for a server that is off. The stream does;
+        // a connection that comes too late is closed
+        let connecting = AsyncThrowingStream<SMBConnection, Error> { result in
+            Task {
+                do {
+                    let connection = try await SMBConnection.connect(
+                        server: url, share: address.share, path: address.path,
+                        user: user, password: password, domain: domain
+                    )
+                    if case .terminated = result.yield(connection) { connection.close() }
+                    result.finish()
+                } catch { result.finish(throwing: error) }
+            }
+        }
+        for try await connection in connecting {
+            // Ordinary media file, not an ISO/UDF disc image.
+            return .custom(SMBIOReader(source: connection, discImageProbeEnabled: false))
+        }
+        throw CancellationError()
     }
 }

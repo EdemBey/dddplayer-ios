@@ -107,7 +107,9 @@ private struct MultiChoiceList: View {
                 Button {
                     var keys = selected
                     if keys.contains(key) { keys.remove(key) } else { keys.insert(key) }
-                    value = options.map(\.1).filter(keys.contains).joined(separator: ",")
+                    // Those chosen elsewhere (the search of the player has more languages) stay
+                    let known = options.map(\.1)
+                    value = (known.filter(keys.contains) + keys.subtracting(known).sorted()).joined(separator: ",")
                 } label: {
                     HStack {
                         Text(LocalizedStringKey(label)).foregroundStyle(.primary)
@@ -336,7 +338,7 @@ private struct SubtitleSettingsView: View {
     @AppStorage(Settings.Key.subtitleAuto.rawValue) private var subtitleAuto = 0
     @AppStorage(Settings.Key.subtitleSearchLanguages.rawValue) private var searchLanguages = ""
 
-    private let searchCodes = ["en", "ru", "uk", "be", "de", "fr", "es", "it", "ja", "ko", "zh"]
+    private let searchCodes = ["en", "ru", "uk", "be", "de", "fr", "es", "it", "ja", "ko", "zh-cn", "zh-tw"]
 
     var body: some View {
         Form {
@@ -357,7 +359,7 @@ private struct SubtitleSettingsView: View {
                 NavigationLink {
                     MultiChoiceList(
                         title: "Subtitle languages",
-                        options: searchCodes.map { (HomeLogic.languageName($0), $0) },
+                        options: searchCodes.map { (SubtitleLanguages.find($0)?.displayName() ?? $0, $0) },
                         value: $searchLanguages
                     )
                 } label: {

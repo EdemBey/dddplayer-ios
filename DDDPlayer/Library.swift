@@ -57,6 +57,9 @@ struct HistoryEntry: Codable, Identifiable, Equatable {
     var file = 0
     var positions: [Int: Double] = [:]
     var duration: Double = 0
+    /// Of a channel from a list: it does not open without them.
+    var headers: [String: String]?
+    var isLive: Bool?
     var id: Source { source }
 
     var progress: Double { duration > 0 ? min(1, (positions[file] ?? 0) / duration) : 0 }

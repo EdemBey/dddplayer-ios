@@ -84,6 +84,7 @@ final class Player: ObservableObject {
     private var preferredVoiceover: String?
     private var sessionAudio: String?
     private var sessionSubtitles: String?
+    private var sessionSpeed: Float?
     /// The quality before the user's choice: it is back if the new one does not start.
     private var qualityBefore: Playlist.Quality?
     private var audioResolved = false, subtitlesResolved = false, audioByUser = false
@@ -231,7 +232,10 @@ final class Player: ObservableObject {
 
     func retry() {
         guard let session else { return }
-        if session.playlist != nil { return run { [self] in try await playItem(session.file) } }
+        if let item, session.playlist != nil {
+            if let reference = TorBox.reference(item.url) { TorBox.forget(torrent: reference.torrent, file: reference.file) }
+            return run { [self] in try await playItem(session.file) }
+        }
         open(session.source, title: session.title, file: session.file)
     }
 
@@ -251,7 +255,7 @@ final class Player: ObservableObject {
         engine.stop()
         session = nil
         onWatched = nil
-        (preferredQuality, preferredVoiceover, sessionAudio, sessionSubtitles, qualityBefore, loadedVideo) = (nil, nil, nil, nil, nil, nil)
+        (preferredQuality, preferredVoiceover, sessionAudio, sessionSubtitles, sessionSpeed, qualityBefore, loadedVideo) = (nil, nil, nil, nil, nil, nil, nil)
         addedSubtitles = []
         resetVideo()
         scopedFile?.stopAccessingSecurityScopedResource()
@@ -286,7 +290,10 @@ final class Player: ObservableObject {
                 try Task.checkCancellation()
                 try await work()
             } catch {
-                if !Task.isCancelled, !(error is CancellationError) { fail(engine.errorInfo?.message ?? error.localizedDescription) }
+                if Task.isCancelled || error is CancellationError { return }
+                // The engine throws before its new state gets to `changed(to:)`
+                if case .error = engine.state, recover() { return }
+                fail(session?.torrent?.error ?? engine.errorInfo?.message ?? error.localizedDescription)
             }
         }
     }
@@ -313,7 +320,11 @@ final class Player: ObservableObject {
         switch source {
         case .link(let link):
             guard let url = URL(string: link) else { throw URLError(.badURL) }
-            try await load(Self.media(url), options: plainOptions(of: url))
+            var options = plainOptions(of: url)
+            // A channel of a list, opened from the history
+            options.httpHeaders = entryOfLink?.headers ?? [:]
+            options.isLive = Self.isLive(url, entryOfLink?.isLive)
+            try await load(Self.media(url), options: options)
         case .file(let bookmark):
             var stale = false
             let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
@@ -322,6 +333,12 @@ final class Player: ObservableObject {
         case .torrentFile: break // opened as a torrent
         }
     }
+
+    /// What the history knows about a link opened from it without its playlist.
+    private var entryOfLink: HistoryEntry? { session?.playlist == nil ? history.first { $0.source == session?.source } : nil }
+
+    /// HLS tells by itself whether it is live, a list may be wrong about it.
+    private static func isLive(_ url: URL?, _ hint: Bool?) -> Bool { hint == true && url?.pathExtension.lowercased() != "m3u8" }
 
     private static func media(_ url: URL) async throws -> MediaSource {
         guard let address = SmbAddress(url: url) else { return .url(url) }
@@ -347,7 +364,8 @@ final class Player: ObservableObject {
         refreshItem()
         var url = URL(string: item.url)
         var options = plainOptions(of: url)
-        options.httpHeaders = playlist.headers
+        options.httpHeaders = item.headers ?? playlist.headers
+        options.isLive = Self.isLive(url, item.isLive)
         if let reference = TorBox.reference(item.url) {
             url = try await TorBox.downloadURL(torrent: reference.torrent, file: reference.file, refresh: torBoxRetried)
             // The link of the CDN is for the video alone: the key of the account is not sent there
@@ -398,8 +416,8 @@ final class Player: ObservableObject {
         try Task.checkCancellation()
         videoLoaded = true
         // 0 would pause: the setting is not there yet
-        let speed = Settings.double(.defaultSpeed)
-        engine.setRate(speed > 0 && !engine.isLive ? Float(speed) : 1)
+        let speed = sessionSpeed ?? Float(Settings.double(.defaultSpeed))
+        engine.setRate(speed > 0 && item?.isLive != true && entryOfLink?.isLive != true ? speed : 1)
         if let question, ResumeRule.isMeaningful(question, duration: engine.duration) {
             engine.pause()
             resumeQuestion = question
@@ -434,6 +452,12 @@ final class Player: ObservableObject {
         return shaping
     }
 
+    /// By the user: the next videos and the other qualities play at this speed too.
+    func setSpeed(_ speed: Float) {
+        sessionSpeed = speed
+        engine.setRate(speed)
+    }
+
     // MARK: - Where to start
 
     /// Where the video starts and the position to ask about. A position that Lampa (or the link) gives is applied at once;
@@ -444,7 +468,7 @@ final class Player: ObservableObject {
         if let item, session?.playlist?.isOwn != true, session?.isTorBox != true {
             saved = item.knownPosition
         } else if let session, let entry = historyEntry {
-            (saved, duration) = (entry.positions[session.playlist?.isOwn == true ? 0 : session.file] ?? 0, entry.duration)
+            (saved, duration) = (entry.positions[historyFile] ?? 0, entry.duration)
         }
         guard ResumeRule.isMeaningful(saved, duration: duration) else { return (0, nil) }
         switch Settings.int(.resumeMode) {
@@ -462,11 +486,19 @@ final class Player: ObservableObject {
         return history.first { $0.source.fileURL?.standardizedFileURL == url.standardizedFileURL }
     }
 
+    /// The number of the playing video in its record: the file of the torrent (TorBox gives its own numbers), 0 in an own playlist.
+    private var historyFile: Int {
+        guard let session else { return 0 }
+        if session.playlist?.isOwn == true { return 0 }
+        return item.flatMap { TorBox.reference($0.url)?.file } ?? session.file
+    }
+
     /// By the user: a position to go on from, or the beginning.
     func answerResume(_ goOn: Bool) {
         let position = resumeQuestion
         resumeQuestion = nil
-        if goOn, let position { seek(to: position) }
+        // HLS may not know its duration yet, and `seek(to:)` needs it; the engine itself keeps an early seek
+        if goOn, let position { startSeek(to: position, after: .zero) }
         engine.play()
     }
 
@@ -496,7 +528,7 @@ final class Player: ObservableObject {
             Playlist.Item(url: TorBox.link(torrent: torrent.id, file: video), title: name,
                           subtitles: torrent.subtitles(of: video).map { .init(name: $0.displayName, url: TorBox.link(torrent: torrent.id, file: $0)) })
         }
-        let start = min(max(0, file ?? 0), items.count - 1)
+        let start = videos.firstIndex { $0.id == file } ?? 0
         session?.playlist = Playlist(items: items, start: start)
         // The history has the torrent, not its files
         session?.playlist?.isOwn = false
@@ -646,8 +678,8 @@ final class Player: ObservableObject {
         if let key = item?.key { return "key:\(key)" }
         if let item, !session.isTorBox { return item.url }
         switch session.source {
-        case .link(let link): return "\(link)#\(session.file)"
-        case .torrentFile(let name): return "\(name)#\(session.file)"
+        case .link(let link): return "\(link)#\(historyFile)"
+        case .torrentFile(let name): return "\(name)#\(historyFile)"
         case .file: return session.source.fileURL?.absoluteString
         }
     }
@@ -886,31 +918,37 @@ final class Player: ObservableObject {
             (qualityBefore, torBoxRetried) = (nil, false)
         case .paused: UIApplication.shared.isIdleTimerDisabled = false
         case .error:
-            let info = engine.errorInfo
-            if failure != nil { break }
-            if let before = qualityBefore {
-                // The quality of the user did not start: the one before it, from the same place
-                qualityBefore = nil
-                preferredQuality = before.name
-                switchQuality(before)
-            } else if let reference = item.flatMap({ TorBox.reference($0.url) }), !torBoxRetried, let index = session?.file {
-                // The link of TorBox may have expired, or its node is out of reach: another link, another node
-                torBoxRetried = true
-                if let host = playingURL?.host?.lowercased() { TorBox.failedHosts.insert(host) }
-                TorBox.forget(torrent: reference.torrent, file: reference.file)
-                savePosition()
-                run { [self] in try await playItem(index) }
-            } else if let info, [.nativeItemFailed, .softwarePipelineFailed, .dolbyVisionRequiresHardware].contains(info.kind), let lower = lowerQuality {
-                // A quality the device cannot decode (4K in the simulator, Dolby Vision without hardware): try the next one down
-                switchQuality(lower)
-            } else {
-                fail(session?.torrent?.error ?? info?.message)
-            }
+            if failure == nil, !recover() { fail(session?.torrent?.error ?? engine.errorInfo?.message) }
         case .ended:
+            // A channel has no end: the connection is gone
+            if item?.isLive == true { return fail(nil) }
             savePosition()
             if let next = neighbour(1) { play(next) } else { close() }
         default: break
         }
+    }
+
+    /// After an error of the engine: another way to play the same video, false if there is none.
+    private func recover() -> Bool {
+        if let before = qualityBefore {
+            // The quality of the user did not start: the one before it, from the same place
+            qualityBefore = nil
+            preferredQuality = before.name
+            switchQuality(before)
+        } else if let reference = item.flatMap({ TorBox.reference($0.url) }), !torBoxRetried, let index = session?.file {
+            // The link of TorBox may have expired, or its node is out of reach: another link, another node
+            torBoxRetried = true
+            if let host = playingURL?.host?.lowercased() { TorBox.failedHosts.insert(host) }
+            TorBox.forget(torrent: reference.torrent, file: reference.file)
+            savePosition()
+            run { [self] in try await playItem(index) }
+        } else if let info = engine.errorInfo, [.nativeItemFailed, .softwarePipelineFailed, .dolbyVisionRequiresHardware].contains(info.kind), let lower = lowerQuality {
+            // A quality the device cannot decode (4K in the simulator, Dolby Vision without hardware): try the next one down
+            switchQuality(lower)
+        } else {
+            return false
+        }
+        return true
     }
 
     /// The next (1) or previous (-1) video of the torrent or the playlist.
@@ -925,7 +963,10 @@ final class Player: ObservableObject {
 
     func seek(to seconds: Double, after delay: Duration = .zero) {
         guard engine.duration > 0 else { return }
-        let target = min(max(0, seconds), engine.duration)
+        startSeek(to: min(max(0, seconds), engine.duration), after: delay)
+    }
+
+    private func startSeek(to target: Double, after delay: Duration) {
         seekTarget = target
         seeking?.cancel()
         seeking = Task {
@@ -938,12 +979,14 @@ final class Player: ObservableObject {
 
     /// Moves the thumb while it is dragged, without seeking.
     func preview(_ seconds: Double) {
+        guard engine.duration > 0 else { return }
         seeking?.cancel()
         seekTarget = seconds
     }
 
     func savePosition() {
-        guard let session, engine.duration > 0, engine.clock.currentTime > 0 else { return }
+        // While the user is asked about the saved position, it must not be lost
+        guard let session, resumeQuestion == nil, engine.duration > 0, engine.clock.currentTime > 0 else { return }
         if var item {
             (item.position, item.duration) = (engine.clock.currentTime, engine.duration)
             onWatched?(item)
@@ -953,9 +996,8 @@ final class Player: ObservableObject {
             // The files of TorBox and the own playlists are in the history, those of Lampa are not
             guard session.isTorBox || session.playlist?.isOwn == true else { return }
         }
-        var source = session.source, file = session.file
+        var source = session.source
         if let item, session.playlist?.isOwn == true {
-            file = 0
             source = .link(item.url)
             // The path of a file means nothing after a restart, the bookmark does
             if let url = URL(string: item.url), url.isFileURL {
@@ -964,7 +1006,8 @@ final class Player: ObservableObject {
             }
         }
         var entry = history.first { $0.source == source } ?? HistoryEntry(source: source, title: session.title)
-        entry.watched(file: file, title: session.title, position: engine.clock.currentTime, duration: engine.duration)
+        if let item, session.playlist?.isOwn == true { (entry.headers, entry.isLive) = (item.headers, item.isLive ? true : nil) }
+        entry.watched(file: historyFile, title: session.title, position: engine.clock.currentTime, duration: engine.duration)
         history.removeAll { $0.source == source }
         history.insert(entry, at: 0)
         Library.history = history

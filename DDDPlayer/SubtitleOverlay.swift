@@ -68,6 +68,8 @@ struct SubtitleOverlay: View {
                     .shadow(color: edgeColor, radius: 0, x: 0, y: 1.2).shadow(color: edgeColor, radius: 0, x: 0, y: -1.2)
                     .shadow(color: edgeColor, radius: 1.5)
             case 2: shape.shadow(color: edgeColor, radius: 2, x: 2, y: 2)
+            case 3: shape.shadow(color: edgeColor, radius: 0, x: 1, y: 1).shadow(color: edgeColor, radius: 0, x: -1, y: -1)
+            case 4: shape.shadow(color: edgeColor, radius: 0, x: -1, y: 1).shadow(color: edgeColor, radius: 0, x: 1, y: -1)
             default: shape
             }
         }

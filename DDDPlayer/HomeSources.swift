@@ -72,15 +72,15 @@ enum HomePosters {
 }
 
 extension Playlist {
-    /// Converts parsed M3U entries; the selected entry's options become the request headers.
+    /// Converts parsed M3U entries, each with its own headers.
     static func fromM3u(_ entries: [M3uItem], start: Int) -> Playlist {
         let items = entries.map { entry -> Item in
             var item = Item(url: entry.url, title: entry.title ?? HomeLogic.defaultStreamTitle(entry.url))
             item.poster = entry.poster?.absoluteString
+            (item.headers, item.isLive) = (entry.headers, entry.isLive)
             return item
         }
-        let headers = entries.indices.contains(start) ? entries[start].headers : [:]
-        return Playlist(items: items, start: start, headers: headers)
+        return Playlist(items: items, start: start)
     }
 }
 

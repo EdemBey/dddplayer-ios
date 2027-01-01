@@ -7,6 +7,8 @@ struct M3uItem: Equatable, Identifiable {
     var poster: URL?
     var group: String?
     var headers: [String: String]
+    /// The list gives no length (-1) and the link is not one of a video file.
+    var isLive = false
     var id: String { url + "\u{0}" + (title ?? "") }
 }
 
@@ -21,10 +23,30 @@ enum M3uParser {
         return type.hasPrefix("video/") || type.hasPrefix("audio/")
     }
 
+    /// The text at the address; nil if it is a video or a stream without an end.
+    static func download(_ url: URL, limit: Int = 32_000_000) async throws -> String? {
+        let (bytes, response) = try await URLSession.shared.bytes(from: url)
+        defer { bytes.task.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { throw URLError(.badServerResponse) }
+        guard !isMediaContentType(response.mimeType), response.expectedContentLength <= Int64(limit) else { return nil }
+        var data = Data()
+        for try await byte in bytes {
+            // No text has a zero byte, a video has one near its start
+            if byte == 0 || data.count >= limit { return nil }
+            data.append(byte)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The lines without the mark some editors put at the start of a file (U+FEFF).
+    private static func lines(_ content: String) -> [Substring] {
+        content.drop { $0 == "\u{FEFF}" }.split(whereSeparator: \.isNewline)
+    }
+
     /// True for an M3U playlist with items (`#EXTINF`), not HLS.
     static func isPlaylist(_ content: String) -> Bool {
         var hasExtInf = false
-        for raw in content.split(whereSeparator: \.isNewline) {
+        for raw in lines(content) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.lowercased().hasPrefix("#ext-x-") { return false }
             if line.lowercased().hasPrefix("#extinf") { hasExtInf = true }
@@ -39,8 +61,9 @@ enum M3uParser {
         var group: String?
         var defGroup: String?
         var headers: [String: String] = [:]
+        var hasNoLength = false
 
-        for raw in content.split(whereSeparator: \.isNewline) {
+        for raw in lines(content) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { continue }
             let lower = line.lowercased()
@@ -49,6 +72,7 @@ enum M3uParser {
                 defGroup = value.isEmpty ? nil : value
             } else if lower.hasPrefix("#extinf") {
                 let (attrs, name) = splitExtInf(afterColon(line))
+                hasNoLength = attrs.trimmingCharacters(in: .whitespaces).hasPrefix("-1")
                 title = name.isEmpty ? nil : name
                 let ns = attrs as NSString
                 for match in attrRegex.matches(in: attrs, range: NSRange(location: 0, length: ns.length)) {
@@ -73,12 +97,15 @@ enum M3uParser {
                     title: title,
                     poster: poster,
                     group: group ?? defGroup,
-                    headers: parentHeaders.merging(headers) { $1 }
+                    headers: parentHeaders.merging(headers) { $1 },
+                    // A .ts is a channel more often than a file
+                    isLive: hasNoLength && (!FileBrowserLogic.isVideo(URL(string: resolved)?.path ?? "") || URL(string: resolved)?.pathExtension.lowercased() == "ts")
                 ))
                 title = nil
                 poster = nil
                 group = nil
                 headers = [:]
+                hasNoLength = false
             }
         }
         return items

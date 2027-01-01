@@ -69,7 +69,7 @@ struct PlayerView: View {
             PlayerGestureHints(gestures: gestures)
             #endif
             if player.failure == nil, isBusy || showsControls || player.status != nil { status }
-            if player.failure == nil { overlay }
+            if player.failure == nil { overlay.disabled(player.resumeQuestion != nil) }
             if let position = player.resumeQuestion, player.failure == nil { resumeDialog(position) }
             if let failure = player.failure { failureView(failure) }
             if exitAsked != nil { toast(Text("Press Back again to exit")) }
@@ -205,6 +205,7 @@ struct PlayerView: View {
     }
 
     private func togglePlayPause() {
+        if player.resumeQuestion != nil { return player.answerResume(true) }
         engine.togglePlayPause()
         revealControls()
     }
@@ -236,6 +237,7 @@ struct PlayerView: View {
             switch Settings.int(.upAction) {
             case 0: break
             case 1, 2: menu = .main
+            case 3 where showsInfo: menu = .main
             default: showInfo()
             }
         case .down: revealControls()

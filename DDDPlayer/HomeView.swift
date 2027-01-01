@@ -26,8 +26,8 @@ struct HomeView: View {
     @State private var historyExpanded = false
     @State private var confirmClearHistory = false
     #if os(iOS)
-    @State private var isPickingFile = false
-    @State private var isPickingFolder = false
+    @State private var isPicking = false
+    @State private var picksFolder = false
     #endif
 
     private var history: [HistoryEntry] { player.history }
@@ -60,11 +60,10 @@ struct HomeView: View {
         }
         #if os(iOS)
         // Any file: iOS does not know the type of many videos (MKV)
-        .fileImporter(isPresented: $isPickingFile, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result { player.open(file: url) }
-        }
-        .fileImporter(isPresented: $isPickingFolder, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { openFolder(url) }
+        // One importer: SwiftUI keeps only the last one of a view
+        .fileImporter(isPresented: $isPicking, allowedContentTypes: picksFolder ? [.folder] : [.item]) { result in
+            guard case .success(let url) = result else { return }
+            if picksFolder { openFolder(url) } else { player.open(file: url) }
         }
         #endif
         .fullScreenCover(item: Binding(get: { player.session }, set: { if $0 == nil { player.close() } })) { _ in
@@ -105,8 +104,8 @@ struct HomeView: View {
                         .onSubmit(openLink)
                     Button("Play", systemImage: "play.fill", action: openLink).disabled(link.isEmpty)
                     #if os(iOS)
-                    Button("Open a video or .torrent file", systemImage: "folder") { isPickingFile = true }
-                    Button("Pick a folder", systemImage: "folder.badge.plus") { isPickingFolder = true }
+                    Button("Open a video or .torrent file", systemImage: "folder") { (picksFolder, isPicking) = (false, true) }
+                    Button("Pick a folder", systemImage: "folder.badge.plus") { (picksFolder, isPicking) = (true, true) }
                     #endif
                 }
                 if Lampa.isAvailable {
@@ -281,7 +280,7 @@ struct HomeView: View {
             let all = history
             let visible = historyExpanded ? all : Array(all.prefix(3))
             ForEach(visible, id: \.source) { entry in
-                Button { player.open(entry.source, title: entry.title) } label: { HistoryRow(entry: entry, poster: HomePosters.poster(for: entry.source)) }
+                Button { player.open(entry.source, title: entry.title, file: entry.file) } label: { HistoryRow(entry: entry, poster: HomePosters.poster(for: entry.source)) }
                     .contextMenu {
                         Button("Remove", systemImage: "trash", role: .destructive) { removeHistory(entry) }
                         Button("Clear all", systemImage: "trash.fill", role: .destructive) { confirmClearHistory = true }
@@ -327,16 +326,18 @@ struct HomeView: View {
     }
 
     private func openSavedPlaylist(_ saved: SavedPlaylist) {
-        guard let url = URL(string: saved.url) else {
+        guard let url = URL(string: HomeLogic.normalizeStreamUrl(saved.url)), Playlist.isWeb(url.absoluteString) else {
             errorMessage = String(localized: "This link is not supported")
             return
         }
         Task {
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
-                guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { throw URLError(.badServerResponse) }
-                let content = String(decoding: data, as: UTF8.self)
-                let entries = M3uParser.parse(content, baseURL: url)
+                guard let content = try await M3uParser.download(url), M3uParser.isPlaylist(content) else {
+                    // The video itself, or an HLS stream
+                    return player.open(link: url.absoluteString, title: saved.name)
+                }
+                // A list from the network must not lead to the files of the device or to the user's network folders
+                let entries = M3uParser.parse(content, baseURL: url).filter { !["file", "smb"].contains(URL(string: $0.url)?.scheme?.lowercased()) }
                 guard !entries.isEmpty else {
                     errorMessage = String(localized: "Playlist is empty")
                     return
@@ -571,7 +572,8 @@ private struct SmbServerEditor: View {
                         guard SmbLogic.parseAddress(address) != nil else { invalid = true; return }
                         let id = server?.id ?? UUID().uuidString
                         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let saved = SmbServer(id: id, name: trimmedName.isEmpty ? address : trimmedName, address: address.trimmingCharacters(in: .whitespacesAndNewlines), user: user.trimmingCharacters(in: .whitespacesAndNewlines), domain: domain.trimmingCharacters(in: .whitespacesAndNewlines))
+                        let account = SmbLogic.account(user: user, domain: domain)
+                        let saved = SmbServer(id: id, name: trimmedName.isEmpty ? address : trimmedName, address: address.trimmingCharacters(in: .whitespacesAndNewlines), user: account.user, domain: account.domain)
                         SmbServers.put(saved, password: password)
                         onChange()
                         dismiss()
@@ -722,7 +724,7 @@ private struct DlnaBrowseView: View {
             entries = nil
             failed = false
             if let result = await DlnaClient.browse(server, objectId: objectId) {
-                entries = result.filter { $0.isContainer || $0.url != nil }
+                entries = result.filter { $0.isContainer || $0.url.map(Playlist.isWeb) == true }
             } else {
                 failed = true
             }

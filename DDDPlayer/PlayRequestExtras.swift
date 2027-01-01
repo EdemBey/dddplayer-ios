@@ -16,7 +16,7 @@ extension PlayRequest {
         guard Playlist.isWeb(link), !link.lowercased().contains(".torrent") else { return nil }
         var json: [String: Any] = ["url": link]
         if let title { json["title"] = title }
-        if let ms = value("position").flatMap(Double.init), ms > 0 { json["timeline"] = ["time": ms / 1000, "percent": 0] }
+        if let ms = value("position").flatMap(Double.init), ms.isFinite, ms > 0 { json["timeline"] = ["time": ms / 1000, "percent": 0] }
         if let poster = value("poster", "thumbnail") { json["poster"] = poster }
         if let headers = value("headers").flatMap(JSON.parse) as? [String: Any] { json["headers"] = headers }
         if let quality = value("quality", "ddd_quality").flatMap(JSON.parse) { json["quality"] = quality }

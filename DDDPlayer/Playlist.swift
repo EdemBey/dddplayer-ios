@@ -49,6 +49,9 @@ struct Playlist {
         var aniskipURLs: [String] = []
         var audioNames: [String] = []
         var audioPick: Int?
+        /// Its own instead of those of the playlist (the channels of an M3U list).
+        var headers: [String: String]?
+        var isLive = false
         var tmdb: TMDB?
 
         init(url: String, title: String, subtitles: [Subtitles] = []) {

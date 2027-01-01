@@ -1,5 +1,4 @@
 import Foundation
-import Network
 
 /// A DLNA media server: name and description address; controlURL is the ContentDirectory service.
 struct DlnaServer: Hashable, Codable, Identifiable, Sendable {
@@ -263,7 +262,7 @@ enum DlnaClient {
                 guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 400,
                       let page = DlnaLogic.parseBrowseResponse(String(decoding: data, as: UTF8.self)) else { return nil }
                 result.append(contentsOf: page.entries)
-                start += pageSize
+                start += page.numberReturned
                 if page.numberReturned == 0 || start >= page.totalMatches || result.count >= maxEntries { break }
             }
             return result
@@ -279,51 +278,60 @@ enum DlnaClient {
         return config
     }
 
+    /// SSDP over a plain socket: a server answers from its own address, which a connection to the multicast address would drop.
+    /// iOS lets only apps with a special entitlement send to the multicast address, and an app signed by the user has none:
+    /// so the same question also goes to every address of the local network.
+    /// shortcut: the network is taken as a /24; go by the netmask if servers in larger networks are not found
     private static func search(timeout: Duration) async -> [String] {
-        let connection = NWConnection(
-            host: NWEndpoint.Host(DlnaLogic.ssdpAddress),
-            port: NWEndpoint.Port(rawValue: DlnaLogic.ssdpPort)!,
-            using: .udp
-        )
-        let locations = LockedSet()
-        let queue = DispatchQueue(label: "dlna.ssdp")
-        connection.start(queue: queue)
-        let requests = DlnaLogic.searchTargets.map { DlnaLogic.searchRequest(target: $0) }
-        for _ in 0..<2 {
-            for text in requests {
-                connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
+        await Task.detached { () -> [String] in
+            let handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            guard handle >= 0 else { return [] }
+            defer { close(handle) }
+            var wait = timeval(tv_sec: 0, tv_usec: 200_000)
+            setsockopt(handle, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+            let targets = [DlnaLogic.ssdpAddress] + localAddresses().flatMap { own -> [String] in
+                let prefix = own.split(separator: ".").prefix(3).joined(separator: ".")
+                return (1...254).map { "\(prefix).\($0)" }
             }
+            let requests = DlnaLogic.searchTargets.map { Data(DlnaLogic.searchRequest(target: $0).utf8) }
+            for target in targets {
+                var address = sockaddr_in()
+                address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                address.sin_family = sa_family_t(AF_INET)
+                address.sin_port = DlnaLogic.ssdpPort.bigEndian
+                guard inet_pton(AF_INET, target, &address.sin_addr) == 1 else { continue }
+                for request in requests {
+                    _ = request.withUnsafeBytes { bytes in
+                        withUnsafePointer(to: &address) { pointer in
+                            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                                sendto(handle, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                            }
+                        }
+                    }
+                }
+            }
+            var found = Set<String>()
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            let end = ContinuousClock.now + timeout
+            while ContinuousClock.now < end {
+                let count = recv(handle, &buffer, buffer.count, 0)
+                if count > 0, let location = DlnaLogic.parseLocation(String(decoding: buffer.prefix(count), as: UTF8.self)) { found.insert(location) }
+            }
+            return Array(found)
+        }.value
+    }
+
+    /// Own IPv4 addresses in Wi-Fi and Ethernet, not those of the mobile network and VPN.
+    private static func localAddresses() -> [String] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [] }
+        defer { freeifaddrs(list) }
+        return sequence(first: list, next: { $0?.pointee.ifa_next }).compactMap { item -> String? in
+            guard let item = item?.pointee, let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: item.ifa_name).hasPrefix("en") else { return nil }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+            return String(cString: host)
         }
-        receive(connection, locations: locations, queue: queue)
-        try? await Task.sleep(for: timeout)
-        connection.cancel()
-        return locations.values()
-    }
-
-    private static func receive(_ connection: NWConnection, locations: LockedSet, queue: DispatchQueue) {
-        connection.receiveMessage { data, _, _, error in
-            if let data, let text = String(data: data, encoding: .utf8),
-               let location = DlnaLogic.parseLocation(text) {
-                locations.insert(location)
-            }
-            if error == nil {
-                receive(connection, locations: locations, queue: queue)
-            }
-        }
-    }
-}
-
-private final class LockedSet: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items = Set<String>()
-
-    func insert(_ value: String) {
-        lock.lock(); defer { lock.unlock() }
-        items.insert(value)
-    }
-
-    func values() -> [String] {
-        lock.lock(); defer { lock.unlock() }
-        return Array(items)
     }
 }
