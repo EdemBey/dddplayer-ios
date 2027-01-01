@@ -68,7 +68,7 @@ struct PlayerView: View {
             #if os(iOS)
             PlayerGestureHints(gestures: gestures)
             #endif
-            if player.failure == nil, isBusy || showsControls { status }
+            if player.failure == nil, isBusy || showsControls || player.status != nil { status }
             if player.failure == nil { overlay }
             if let position = player.resumeQuestion, player.failure == nil { resumeDialog(position) }
             if let failure = player.failure { failureView(failure) }
@@ -383,8 +383,10 @@ struct PlayerView: View {
 
     private var status: some View {
         VStack(spacing: 12) {
-            if isBusy { ProgressView().controlSize(.large).tint(.white) }
-            if player.session?.torrent == nil, case .link(let link) = player.session?.source, TorrentLogic.isMagnet(link) {
+            if isBusy || player.status != nil { ProgressView().controlSize(.large).tint(.white) }
+            if let status = player.status {
+                Text(verbatim: status)
+            } else if player.session?.torrent == nil, case .link(let link) = player.session?.source, TorrentLogic.isMagnet(link) {
                 Text("Looking for peers…")
             } else if let stats = player.stats, isBusy {
                 Text("\(stats.bytesPerSecond.formatted(.byteCount(style: .file)))/s · \(stats.peers) peers")

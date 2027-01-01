@@ -134,36 +134,17 @@ enum SmbBrowser {
 
 /// Media sources for the player: the engine reads an SMB file through `SMBIOReader`.
 enum SMBFiles {
-    /// Call from Player before `engine.load`:
-    /// `try await engine.load(source: SMBFiles.source(for: address), startPosition: position, options: options)`.
     static func source(for address: SmbAddress, server: SmbServer? = nil) async throws -> MediaSource {
         let saved = server ?? SmbServers.matching(address)
         let user = saved?.user ?? ""
         let password = saved.map { SmbServers.password(for: $0.id) } ?? ""
         let domain = saved?.domain ?? ""
-        guard let url = address.url else { throw SmbBrowser.Failure(message: "Invalid SMB address") }
+        guard let url = address.url else { throw SmbBrowser.Failure(message: String(localized: "This link is not supported")) }
         let connection = try await SMBConnection.connect(
             server: url, share: address.share, path: address.path,
             user: user, password: password, domain: domain
         )
         // Ordinary media file, not an ISO/UDF disc image.
         return .custom(SMBIOReader(source: connection, discImageProbeEnabled: false))
-    }
-}
-
-extension Player {
-    /// Opens a file from an SMB folder through `SMBFiles.source(for:)`.
-    /// Returns an error message when the server or file cannot be opened.
-    func openSmb(address: SmbAddress, title: String) async -> String? {
-        close()
-        session = Session(source: .link(SmbLogic.format(address)), title: title)
-        do {
-            let source = try await SMBFiles.source(for: address)
-            try await engine.load(source: source)
-            return nil
-        } catch {
-            close()
-            return error.localizedDescription
-        }
     }
 }

@@ -18,6 +18,15 @@ struct SmbAddress: Hashable, Sendable {
     }
 }
 
+extension SmbAddress {
+    /// The reverse of `url`: names with spaces, "#" and "%" come back as they were.
+    init?(url: URL) {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard url.scheme?.lowercased() == "smb", let host = url.host(percentEncoded: false), let share = parts.first else { return nil }
+        self.init(host: host, port: url.port, share: share, path: parts.dropFirst().joined(separator: "/"))
+    }
+}
+
 /// Pure SMB logic: address parsing, paths inside a share, subtitles next to a video.
 enum SmbLogic {
     private static let subtitleExtensions: Set<String> = ["srt", "vtt", "ass", "ssa", "ttml", "dfxp"]

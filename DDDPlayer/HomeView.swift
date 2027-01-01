@@ -23,7 +23,6 @@ struct HomeView: View {
     @State private var dlnaSearched = false
     @State private var addingDlna = false
     @State private var dlnaAddress = ""
-    @State private var extraHistory = HomeHistory.extra
     @State private var historyExpanded = false
     @State private var confirmClearHistory = false
     #if os(iOS)
@@ -31,11 +30,7 @@ struct HomeView: View {
     @State private var isPickingFolder = false
     #endif
 
-    private var history: [HistoryEntry] {
-        let own = player.history
-        let seen = Set(own.map(\.source))
-        return own + extraHistory.filter { !seen.contains($0.source) }
-    }
+    private var history: [HistoryEntry] { player.history }
 
     private var dlnaServers: [DlnaServer] {
         var servers = DlnaServers.saved
@@ -220,7 +215,7 @@ struct HomeView: View {
     @ViewBuilder private var dlnaRows: some View {
         ForEach(dlnaServers) { server in
             NavigationLink {
-                DlnaBrowseView(server: server, objectId: DlnaLogic.rootId, title: server.name, player: player, onWatched: recordPlaylistProgress)
+                DlnaBrowseView(server: server, objectId: DlnaLogic.rootId, title: server.name, player: player)
             } label: {
                 Label(server.name, systemImage: "externaldrive.connected.to.line.below")
             }
@@ -286,7 +281,7 @@ struct HomeView: View {
             let all = history
             let visible = historyExpanded ? all : Array(all.prefix(3))
             ForEach(visible, id: \.source) { entry in
-                Button { player.open(entry.source, title: entry.title) } label: { HistoryRow(entry: entry, poster: HomeHistory.poster(for: entry.source)) }
+                Button { player.open(entry.source, title: entry.title) } label: { HistoryRow(entry: entry, poster: HomePosters.poster(for: entry.source)) }
                     .contextMenu {
                         Button("Remove", systemImage: "trash", role: .destructive) { removeHistory(entry) }
                         Button("Clear all", systemImage: "trash.fill", role: .destructive) { confirmClearHistory = true }
@@ -312,7 +307,6 @@ struct HomeView: View {
         #endif
         savedPlaylists = SavedPlaylists.list
         smbServers = SmbServers.list
-        extraHistory = HomeHistory.extra
     }
 
     private func editLampa() {
@@ -326,19 +320,10 @@ struct HomeView: View {
         link = ""
     }
 
-    private func recordPlaylistProgress(_ item: Playlist.Item) {
-        let title = item.title.isEmpty ? HomeLogic.defaultStreamTitle(item.url) : item.title
-        HomeHistory.record(url: item.url, title: title, position: item.position, duration: item.duration)
-        extraHistory = HomeHistory.extra
-    }
-
     private func startPlaylist(_ entries: [M3uItem], start: Int) {
         guard entries.indices.contains(start) else { return }
-        for entry in entries {
-            if let poster = entry.poster?.absoluteString { HomeHistory.rememberPoster(poster, for: entry.url) }
-        }
-        let playlist = Playlist.fromM3u(entries, start: start)
-        player.open(playlist) { item in recordPlaylistProgress(item) }
+        if let poster = entries[start].poster?.absoluteString { HomePosters.remember([entries[start].url: poster]) }
+        player.open(Playlist.fromM3u(entries, start: start))
     }
 
     private func openSavedPlaylist(_ saved: SavedPlaylist) {
@@ -375,23 +360,16 @@ struct HomeView: View {
             let values = try? file.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
             return FileEntry(name: file.lastPathComponent, path: file.path, isDirectory: values?.isDirectory ?? false, size: Int64(values?.fileSize ?? 0))
         }
-        let videos = FileBrowserLogic.visibleEntries(entries).filter { $0.isVideo || $0.isPlaylist }
+        let videos = FileBrowserLogic.visibleEntries(entries).filter(\.isVideo)
         guard !videos.isEmpty else {
             errorMessage = String(localized: "No videos here")
             return
         }
         let items = videos.map { entry in
-            Playlist.Item(
-                url: URL(fileURLWithPath: entry.path).absoluteString,
-                title: entry.name.split(separator: ".", omittingEmptySubsequences: false).dropLast().joined(separator: "."),
-                hash: nil,
-                position: 0,
-                qualities: [],
-                subtitles: []
-            )
+            Playlist.Item(url: URL(fileURLWithPath: entry.path).absoluteString, title: entry.name.split(separator: ".", omittingEmptySubsequences: false).dropLast().joined(separator: "."))
         }
         let playlist = Playlist(items: items, start: 0)
-        player.open(playlist) { [self] item in recordPlaylistProgress(item) }
+        player.open(playlist)
     }
     #endif
 
@@ -419,16 +397,12 @@ struct HomeView: View {
     }
 
     private func removeHistory(_ entry: HistoryEntry) {
-        if player.history.contains(entry) { player.forget(entry) }
-        HomeHistory.remove(entry.source)
-        extraHistory = HomeHistory.extra
+        player.forget(entry)
     }
 
     private func clearHistory() {
         let entries = player.history
         for entry in entries { player.forget(entry) }
-        HomeHistory.clear()
-        extraHistory = HomeHistory.extra
     }
 }
 
@@ -617,14 +591,13 @@ private struct SmbServerEditor: View {
     }
 }
 
-/// Folder browser for an SMB share; videos open through `SMBFiles.source(for:)`.
+/// Folder browser for an SMB share; its videos open as a playlist.
 private struct SmbBrowseView: View {
     let server: SmbServer
     let address: SmbAddress
     let player: Player
     @State private var entries: [SmbEntry]?
     @State private var error: String?
-    @State private var playing = false
 
     private var sorted: [FileEntry] {
         let list = entries ?? []
@@ -662,7 +635,6 @@ private struct SmbBrowseView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(playing)
                 }
             }
             if let entries, sorted.isEmpty {
@@ -681,14 +653,14 @@ private struct SmbBrowseView: View {
         }
     }
 
+    /// The videos of the folder are the playlist.
     private func play(_ entry: FileEntry) {
-        let file = SmbAddress(host: address.host, port: address.port, share: address.share, path: SmbLogic.childPath(address.path, entry.name))
-        playing = true
-        Task {
-            let failure = await player.openSmb(address: file, title: entry.name.split(separator: ".").dropLast().joined(separator: "."))
-            playing = false
-            if let failure { error = failure }
+        let videos = sorted.filter { !$0.isDirectory }
+        let items = videos.compactMap { video in
+            SmbAddress(host: address.host, port: address.port, share: address.share, path: SmbLogic.childPath(address.path, video.name)).url
+                .map { Playlist.Item(url: $0.absoluteString, title: ($0.lastPathComponent as NSString).deletingPathExtension) }
         }
+        player.open(Playlist(items: items, start: videos.firstIndex { $0.name == entry.name } ?? 0))
     }
 }
 
@@ -698,7 +670,6 @@ private struct DlnaBrowseView: View {
     let objectId: String
     let title: String
     let player: Player
-    let onWatched: (Playlist.Item) -> Void
     @State private var entries: [DlnaEntry]?
     @State private var failed = false
 
@@ -723,7 +694,7 @@ private struct DlnaBrowseView: View {
             ForEach(sorted, id: \.id) { entry in
                 if entry.isContainer {
                     NavigationLink {
-                        DlnaBrowseView(server: server, objectId: entry.id, title: entry.title, player: player, onWatched: onWatched)
+                        DlnaBrowseView(server: server, objectId: entry.id, title: entry.title, player: player)
                     } label: {
                         Label(entry.title, systemImage: "folder")
                     }
@@ -774,7 +745,7 @@ private struct DlnaBrowseView: View {
             )
         }
         let playlist = Playlist(items: items, start: index)
-        player.open(playlist) { item in onWatched(item) }
+        player.open(playlist)
     }
 }
 

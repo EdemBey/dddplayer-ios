@@ -574,6 +574,8 @@ private struct ControlSettings: View {
 private struct AppSettings: View {
     @State private var confirmingReset = false
     @State private var resetDone = false
+    @State private var torBoxKey = TorBox.key ?? ""
+    @State private var openSubtitlesKey = OpenSubtitles.key ?? ""
 
     private var version: String {
         let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
@@ -583,6 +585,14 @@ private struct AppSettings: View {
 
     var body: some View {
         Form {
+            Section {
+                SecureField("TorBox", text: $torBoxKey).onChange(of: torBoxKey) { TorBox.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }
+                SecureField("OpenSubtitles.com", text: $openSubtitlesKey).onChange(of: openSubtitlesKey) { OpenSubtitles.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }
+            } header: {
+                Text("API keys")
+            } footer: {
+                Text("With a TorBox key torrents play through TorBox. The keys are kept in the Keychain of this device.")
+            }
             Section {
                 NavigationLink("Device diagnostics") { DeviceInfoView() }
                 NavigationLink("Licenses") { LicensesView() }

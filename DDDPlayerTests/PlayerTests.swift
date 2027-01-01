@@ -120,3 +120,43 @@ func playsPlaylistWithSegmentsAndAsksToResume() async throws {
     try await wait("auto skip") { player.engine.clock.currentTime >= 3 }
     player.close()
 }
+
+/// A folder played as a list is in the history file by file: TEST_RUNNER_VIDEOS=<folder with 1.mkv and 2.mkv of 30 s or more> xcodebuild test ...
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["VIDEOS"] != nil), .timeLimit(.minutes(2)))
+func folderGoesToTheHistory() async throws {
+    let folder = URL(filePath: try #require(ProcessInfo.processInfo.environment["VIDEOS"]))
+    let files = ["1.mkv", "2.mkv"].map { folder.appending(path: $0) }
+    func wait(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(condition(), "\(what)")
+    }
+    UserDefaults.standard.set(1, forKey: Settings.Key.resumeMode.rawValue)
+    defer { UserDefaults.standard.removeObject(forKey: Settings.Key.resumeMode.rawValue) }
+    let player = Player()
+    player.engine.volume = 0
+    func entry(_ file: URL) -> HistoryEntry? { player.history.first { $0.source.fileURL?.standardizedFileURL == file.standardizedFileURL } }
+    files.forEach { file in entry(file).map(player.forget) }
+    defer { files.forEach { file in entry(file).map(player.forget) } }
+
+    let items = files.map { Playlist.Item(url: $0.absoluteString, title: $0.lastPathComponent) }
+    player.open(Playlist(items: items))
+    try await wait("plays") { player.engine.state == .playing && player.engine.clock.currentTime > 0 }
+    #expect(player.engine.subtitleTracks.count == 2, "the files next to the video")
+    player.seek(to: 20)
+    try await wait("seeks") { player.seekTarget == nil && player.engine.clock.currentTime >= 20 }
+    player.play(try #require(player.neighbour(1)))
+    try await wait("the next file") { player.session?.title == "2.mkv" && player.engine.state == .playing && player.engine.clock.currentTime > 0.5 }
+    #expect(player.engine.clock.currentTime < 15)
+    player.close()
+
+    let saved = try #require(entry(files[0]))
+    #expect((saved.positions[0] ?? 0) >= 20 && entry(files[1]) != nil)
+    player.open(saved.source, title: saved.title)
+    try await wait("goes on without the list") { player.engine.state == .playing && player.engine.clock.currentTime >= 20 }
+    player.close()
+    player.open(Playlist(items: items))
+    try await wait("goes on in the list") { player.engine.state == .playing && player.engine.clock.currentTime >= 20 }
+    player.close()
+    #expect(player.failure == nil)
+}

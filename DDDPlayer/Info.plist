@@ -111,5 +111,8 @@
 			</dict>
 		</dict>
 	</array>
+	<!-- Picture in Picture needs it -->
+	<key>UIBackgroundModes</key>
+	<array><string>audio</string></array>
 </dict>
 </plist>

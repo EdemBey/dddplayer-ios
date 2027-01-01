@@ -15,6 +15,13 @@ import Testing
     #expect(SmbLogic.format(SmbAddress(host: "nas", port: nil, share: "Movies", path: "")) == "smb://nas/Movies")
 }
 
+@Test func smbAddressSurvivesALink() throws {
+    let address = SmbAddress(host: "nas", port: 1445, share: "Видео", path: "Сезон 1/50% off #1?.mkv")
+    let link = try #require(address.url?.absoluteString)
+    #expect(SmbAddress(url: try #require(URL(string: link))) == address)
+    #expect(SmbAddress(url: try #require(URL(string: "https://nas/share/1.mkv"))) == nil)
+}
+
 @Test func smbPathsInsideAShare() {
     #expect(SmbLogic.childPath("", "Series") == "Series")
     #expect(SmbLogic.childPath("Series", "S01") == "Series/S01")

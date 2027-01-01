@@ -94,7 +94,7 @@ struct PlayerInfoPanelView: View {
             case .dolbyVision: badge(verbatim: "Dolby Vision")
             case .hlg: badge(verbatim: "HLG")
             }
-            if let audio = engine.audioTracks.first(where: { $0.id == engine.activeAudioTrackIndex }) { badge(verbatim: PlayerLogic.trackName(audio)) }
+            if let audio = engine.audioTracks.first(where: { $0.id == engine.activeAudioTrackIndex }) { badge(verbatim: player.audioName(audio)) }
             if let subtitle = engine.subtitleTracks.first(where: { $0.id == engine.activeSubtitleTrackIndex }), engine.isSubtitleActive {
                 badge(verbatim: PlayerLogic.trackName(subtitle))
             } else if !engine.subtitleTracks.isEmpty {

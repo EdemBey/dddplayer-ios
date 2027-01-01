@@ -97,7 +97,7 @@ struct PlayerMenuView: View {
         List {
             Section {
                 if engine.audioTracks.count > 1 || player.voiceovers.count > 1 {
-                    link(.audio, "Audio", detail: engine.audioTracks.first { $0.id == engine.activeAudioTrackIndex }.map(PlayerLogic.trackName))
+                    link(.audio, "Audio", detail: engine.audioTracks.first { $0.id == engine.activeAudioTrackIndex }.map(player.audioName))
                 }
                 link(.subtitles, "Subtitles", detail: engine.isSubtitleActive ? engine.subtitleTracks.first { $0.id == engine.activeSubtitleTrackIndex }.map(PlayerLogic.trackName) : String(localized: "Off"))
                 if !player.chapters.isEmpty { link(.chapters, "Chapters", detail: nil) }
@@ -146,7 +146,7 @@ struct PlayerMenuView: View {
                 }
             } else {
                 ForEach(engine.audioTracks) { track in
-                    row(PlayerLogic.trackName(track), isOn: track.id == engine.activeAudioTrackIndex) { player.selectAudio(track.id); close() }
+                    row(player.audioName(track), isOn: track.id == engine.activeAudioTrackIndex) { player.selectAudio(track.id); close() }
                 }
                 link(.audioDelay, "Audio delay", detail: PlayerLogic.delayText(player.audioDelay))
             }
@@ -160,6 +160,11 @@ struct PlayerMenuView: View {
                 row(PlayerLogic.trackName(track), isOn: engine.isSubtitleActive && track.id == engine.activeSubtitleTrackIndex) {
                     player.selectSubtitles(track.id)
                     close()
+                }
+                .contextMenu {
+                    if engine.isSubtitleActive, track.id != engine.activeSubtitleTrackIndex {
+                        Button(track.id == player.secondarySubtitles ? "Hide the second subtitles" : "Show as second subtitles") { player.toggleSecondarySubtitles(track.id); close() }
+                    }
                 }
             }
             Section {

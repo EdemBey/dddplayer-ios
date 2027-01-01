@@ -59,6 +59,8 @@ struct Playlist {
     var items: [Item]
     var start: Int
     var headers: [String: String]
+    /// Made by the app itself (folder, M3U, SMB, DLNA), not by a page: files are allowed, the positions go to the history.
+    var isOwn = false
 
     init(items: [Item], start: Int, headers: [String: String] = [:]) {
         (self.items, self.start, self.headers) = (items, start, headers)

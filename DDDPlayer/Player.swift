@@ -183,8 +183,8 @@ final class Player: ObservableObject {
         }
     }
 
-    /// Videos from Lampa, its links live too short for the history.
-    func open(_ playlist: Playlist, onWatched: @escaping (Playlist.Item) -> Void) {
+    /// Videos from Lampa (its links live too short for the history: `onWatched` gets the positions) or from a folder, M3U, SMB, DLNA.
+    func open(_ playlist: Playlist, onWatched: ((Playlist.Item) -> Void)? = nil) {
         close()
         self.onWatched = onWatched
         let item = playlist.items[playlist.start]
@@ -313,7 +313,7 @@ final class Player: ObservableObject {
         switch source {
         case .link(let link):
             guard let url = URL(string: link) else { throw URLError(.badURL) }
-            try await load(.url(url), options: plainOptions(of: url))
+            try await load(Self.media(url), options: plainOptions(of: url))
         case .file(let bookmark):
             var stale = false
             let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
@@ -321,6 +321,11 @@ final class Player: ObservableObject {
             try await load(.url(url), options: plainOptions(of: url))
         case .torrentFile: break // opened as a torrent
         }
+    }
+
+    private static func media(_ url: URL) async throws -> MediaSource {
+        guard let address = SmbAddress(url: url) else { return .url(url) }
+        return try await SMBFiles.source(for: address)
     }
 
     private func play(_ video: TorrentFile, of torrent: Torrent, title: String?) async throws {
@@ -337,12 +342,12 @@ final class Player: ObservableObject {
         session?.file = index
         guard session?.playlist?.items.indices.contains(index) == true, let playlist = session?.playlist else { throw URLError(.badURL) }
         carryOver(to: index)
-        guard let item, Playlist.isWeb(item.url) || TorBox.reference(item.url) != nil else { throw URLError(.badURL) }
+        guard let item, playlist.isOwn || Playlist.isWeb(item.url) || TorBox.reference(item.url) != nil else { throw URLError(.badURL) }
         session?.title = item.title
         refreshItem()
-        var options = plainOptions(of: nil)
-        options.httpHeaders = playlist.headers
         var url = URL(string: item.url)
+        var options = plainOptions(of: url)
+        options.httpHeaders = playlist.headers
         if let reference = TorBox.reference(item.url) {
             url = try await TorBox.downloadURL(torrent: reference.torrent, file: reference.file, refresh: torBoxRetried)
             // The link of the CDN is for the video alone: the key of the account is not sent there
@@ -356,8 +361,9 @@ final class Player: ObservableObject {
             if let reference = TorBox.reference(entry.url) { link = try? await TorBox.downloadURL(torrent: reference.torrent, file: reference.file) }
             if let link { subtitles.append(ExternalSubtitleTrack(url: link, name: entry.name.isEmpty ? nil : entry.name, language: Self.language(of: entry.name))) }
         }
-        options.externalSubtitles = subtitles + addedSubtitles
-        try await load(.url(url), options: options)
+        // `plainOptions` has those next to a file and the added ones
+        options.externalSubtitles = subtitles + options.externalSubtitles
+        try await load(Self.media(url), options: options)
     }
 
     /// The quality and the voiceover chosen earlier in this playlist, when the video has them in its list.
@@ -377,7 +383,7 @@ final class Player: ObservableObject {
 
     private func load(_ source: MediaSource, options: LoadOptions = LoadOptions()) async throws {
         var options = options
-        options.generatesBackgroundScrubPreviews = false // not shown
+        options.generatesBackgroundScrubPreviews = Settings.bool(.seekPreview)
         #if os(tvOS)
         options.matchContentEnabled = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? true
@@ -393,7 +399,7 @@ final class Player: ObservableObject {
         videoLoaded = true
         // 0 would pause: the setting is not there yet
         let speed = Settings.double(.defaultSpeed)
-        engine.setRate(speed > 0 ? Float(speed) : 1)
+        engine.setRate(speed > 0 && !engine.isLive ? Float(speed) : 1)
         if let question, ResumeRule.isMeaningful(question, duration: engine.duration) {
             engine.pause()
             resumeQuestion = question
@@ -435,10 +441,10 @@ final class Player: ObservableObject {
     private func resumePoint() -> (position: Double, question: Double?) {
         if let item, item.position > 0 { return (item.position, nil) }
         var saved = 0.0, duration = 0.0
-        if let item, onWatched != nil {
+        if let item, session?.playlist?.isOwn != true, session?.isTorBox != true {
             saved = item.knownPosition
-        } else if let session, let entry = history.first(where: { $0.source == session.source }) {
-            (saved, duration) = (entry.positions[session.file] ?? 0, entry.duration)
+        } else if let session, let entry = historyEntry {
+            (saved, duration) = (entry.positions[session.playlist?.isOwn == true ? 0 : session.file] ?? 0, entry.duration)
         }
         guard ResumeRule.isMeaningful(saved, duration: duration) else { return (0, nil) }
         switch Settings.int(.resumeMode) {
@@ -446,6 +452,14 @@ final class Player: ObservableObject {
         case 2: return (0, nil)
         default: return (0, saved)
         }
+    }
+
+    /// The record of what is playing. A video of an own playlist has one of its own, to be opened again without the list.
+    private var historyEntry: HistoryEntry? {
+        guard let item, session?.playlist?.isOwn == true else { return history.first { $0.source == session?.source } }
+        guard let url = URL(string: item.url), url.isFileURL else { return history.first { $0.source == .link(item.url) } }
+        // Two bookmarks of one file may differ
+        return history.first { $0.source.fileURL?.standardizedFileURL == url.standardizedFileURL }
     }
 
     /// By the user: a position to go on from, or the beginning.
@@ -484,6 +498,8 @@ final class Player: ObservableObject {
         }
         let start = min(max(0, file ?? 0), items.count - 1)
         session?.playlist = Playlist(items: items, start: start)
+        // The history has the torrent, not its files
+        session?.playlist?.isOwn = false
         session?.isTorBox = true
         try await playItem(start)
     }
@@ -560,7 +576,7 @@ final class Player: ObservableObject {
     func audioName(_ track: TrackInfo) -> String {
         let position = engine.audioTracks.firstIndex { $0.id == track.id } ?? -1
         let hint = item?.audioNames.indices.contains(position) == true ? item?.audioNames[position] : nil
-        return hint.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? track.name
+        return hint.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? PlayerLogic.trackName(track)
     }
 
     /// Selects the audio and the subtitles a video starts with, when they are known. Run again when the tracks change:
@@ -658,28 +674,6 @@ final class Player: ObservableObject {
         case .recap: return String(localized: "Recap")
         case .preview: return String(localized: "Preview")
         }
-    }
-
-    /// Jumps to the next chapter; on the last one it is the next episode. Without chapters: 5 minutes on.
-    func nextChapter() {
-        let position = engine.clock.currentTime
-        if chapters.isEmpty {
-            let step = 300.0
-            return seek(to: min(((position / step).rounded(.down) + 1) * step, engine.duration))
-        }
-        if let next = chapters.first(where: { $0.start > position }) { seek(to: next.start) } else if let next = neighbour(1) { play(next) }
-    }
-
-    /// Restarts the chapter, or at its start goes to the one before it. Without chapters: 5 minutes back.
-    func previousChapter() {
-        let position = engine.clock.currentTime
-        if chapters.isEmpty {
-            let step = 300.0
-            return seek(to: max(0, ((position / step).rounded(.down) - 1) * step))
-        }
-        guard let current = chapters.lastIndex(where: { $0.start < position }) else { return }
-        // Close to the start of a chapter, a second press goes on to the chapter before
-        seek(to: chapters[position - chapters[current].start < 3 && current > 0 ? current - 1 : current].start)
     }
 
     /// The segments of the page come at once, those of an address when the duration is known (they are chosen by it).
@@ -956,12 +950,22 @@ final class Player: ObservableObject {
             // Watched to the end: the next time from the beginning
             if item.position > item.duration * 0.95 { item.position = 0 }
             self.session?.playlist?.items[session.file] = item
-            // The files of TorBox are in the history, those of Lampa are not
-            guard session.isTorBox else { return }
+            // The files of TorBox and the own playlists are in the history, those of Lampa are not
+            guard session.isTorBox || session.playlist?.isOwn == true else { return }
         }
-        var entry = history.first { $0.source == session.source } ?? HistoryEntry(source: session.source, title: session.title)
-        entry.watched(file: session.file, title: session.title, position: engine.clock.currentTime, duration: engine.duration)
-        history.removeAll { $0.source == session.source }
+        var source = session.source, file = session.file
+        if let item, session.playlist?.isOwn == true {
+            file = 0
+            source = .link(item.url)
+            // The path of a file means nothing after a restart, the bookmark does
+            if let url = URL(string: item.url), url.isFileURL {
+                guard let own = try? historyEntry?.source ?? Source(file: url) else { return }
+                source = own
+            }
+        }
+        var entry = history.first { $0.source == source } ?? HistoryEntry(source: source, title: session.title)
+        entry.watched(file: file, title: session.title, position: engine.clock.currentTime, duration: engine.duration)
+        history.removeAll { $0.source == source }
         history.insert(entry, at: 0)
         Library.history = history
     }

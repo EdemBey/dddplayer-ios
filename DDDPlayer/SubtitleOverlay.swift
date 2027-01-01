@@ -24,10 +24,13 @@ struct SubtitleOverlay: View {
     var body: some View {
         let time = clock.sourceTime - delay
         let cues = engine.isSubtitleActive ? engine.subtitleCues.filter { $0.startTime <= time && time < $0.endTime } : []
+        // The second language is at the top, away from the first
+        let second = engine.isSubtitleActive ? engine.secondarySubtitleCues.filter { $0.startTime <= time && time < $0.endTime } : []
         GeometryReader { proxy in
             let area = proxy.size
             // shortcut: ASS anchors, fonts and effects are ignored, only top or bottom; use libass for full styling
             VStack(spacing: 4) {
+                ForEach(second) { text($0, height: area.height) }
                 ForEach(cues.filter(isTop)) { text($0, height: area.height) }
                 Spacer()
                 ForEach(cues.filter { !isTop($0) }) { text($0, height: area.height) }
