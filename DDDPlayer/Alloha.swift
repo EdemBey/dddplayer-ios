@@ -291,14 +291,14 @@ actor Alloha {
         return try await request(Alloha.mirrorAPI).text
     }
 
-    private static func searchAnswer(_ body: String) -> [String: Any] {
+    private static func searchAnswer(_ body: String) -> [[String: String]] {
         guard let data = body.data(using: .utf8), let json = jsonObject(data),
               (json["status"] as? String) == "success",
               let info = json["data"] as? [String: Any],
               let iframe = info["iframe"] as? String, iframe.hasPrefix("https://") else {
-            return ["data": []]
+            return []
         }
-        return ["data": [["type": "Alloha", "iframeUrl": iframe]]]
+        return [["type": "Alloha", "iframeUrl": iframe]]
     }
 
     // MARK: - Player page and resolve
@@ -1270,9 +1270,14 @@ actor Alloha {
             if let keep = t.keep { keepToken(keep) }
             let query = Alloha.searchQuery(params)
             if query.isEmpty { return Alloha.text(400, "bad query") }
-            if t.token.isEmpty { return Alloha.text(503, "no ALLOHA_TOKEN") }
-            let body = try await apiGet(t.token, query)
-            return Alloha.json(200, Alloha.searchAnswer(body))
+            let turbo = Turbo.ownEmbed(domain: params["domain"], id: params["id"], kinopoisk: params["kinopoisk"], imdb: params["imdb"])
+            guard let turbo else {
+                if t.token.isEmpty { return Alloha.text(503, "no ALLOHA_TOKEN") }
+                return Alloha.json(200, ["data": Alloha.searchAnswer(try await apiGet(t.token, query))])
+            }
+            // Alloha failing must not take Turbo's answer with it
+            let found = t.token.isEmpty ? [] : (try? await apiGet(t.token, query)).map(Alloha.searchAnswer) ?? []
+            return Alloha.json(200, ["data": found + [["type": "Turbo", "iframeUrl": turbo]]])
         }
         if path == "/kp" {
             let token = tokenFor(sent: params["token"]).token

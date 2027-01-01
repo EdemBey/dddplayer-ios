@@ -326,7 +326,7 @@ enum DlnaClient {
     }
 
     /// Own IPv4 addresses in Wi-Fi and Ethernet, not those of the mobile network and VPN.
-    private static func localAddresses() -> [String] {
+    static func localAddresses() -> [String] {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { return [] }
         defer { freeifaddrs(list) }

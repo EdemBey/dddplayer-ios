@@ -65,4 +65,20 @@
   var style = document.createElement('style');
   style.textContent = '.torbox-item__icon svg { width:1em; height:1em; }';
   document.head.appendChild(style);
+  // The app's own: the code of Turbo's checkbox is for a phone, which cannot open this address. A TV gets its address in
+  // the home network, a phone ticks the box right here and needs no code
+  var wait = setInterval(function () {
+    if (!window.Lampa || !Lampa.Utils || !Lampa.Utils.qrcode) return;
+    clearInterval(wait);
+    var qrcode = Lampa.Utils.qrcode;
+    Lampa.Utils.qrcode = function (link, box, fail) {
+      var at = location.origin + '/turbo/verify';
+      if ((link + '').indexOf(at) !== 0) return qrcode.apply(this, arguments);
+      if (phone) return fail && fail();
+      // the frame with the same page opens the check, and until then there is no address
+      fetch(link, { method: 'HEAD', redirect: 'manual' }).then(function () {
+        return fetch(link.replace(at, location.origin + '/turbo/lan'));
+      }).then(function (r) { return r.json(); }).then(function (r) { r.url ? qrcode(r.url, box, fail) : fail && fail(); }, function () { fail && fail(); });
+    };
+  }, 300);
 })();

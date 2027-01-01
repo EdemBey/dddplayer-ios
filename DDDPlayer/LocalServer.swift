@@ -5,6 +5,8 @@ struct HTTPReply {
     var status: Int
     var headers: [String: String] = [:]
     var body: Data = Data()
+    /// name=value; attributes
+    var cookies: [String] = []
 }
 
 /// The app's own Lampa helper: serves the bundled Lampa and plugins and the Alloha helper routes on loopback.
@@ -14,6 +16,7 @@ final class LocalServer: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "ddd.lampa.server", attributes: .concurrent)
     private var listener: NWListener?
+    private var checkListeners: [String: NWListener] = [:] // only the actor Turbo touches them
     private(set) var baseURL: URL?
 
     private init() {}
@@ -33,30 +36,12 @@ final class LocalServer: @unchecked Sendable {
                 let parameters = NWParameters.tcp
                 parameters.allowLocalEndpointReuse = true
                 parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(loopback), port: nwPort)
-                let l = try NWListener(using: parameters)
-                let semaphore = DispatchSemaphore(value: 0)
-                let state = StateBox()
-                l.stateUpdateHandler = { value in
-                    switch value {
-                    case .ready:
-                        state.ready = true
-                        semaphore.signal()
-                    case .failed, .cancelled:
-                        semaphore.signal()
-                    default:
-                        break
-                    }
-                }
-                l.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-                l.start(queue: queue)
-                _ = semaphore.wait(timeout: .now() + 2)
-                if state.ready, let actual = l.port?.rawValue, actual != 0 {
+                if let (l, actual) = try listen(parameters, isCheck: false) {
                     listener = l
                     let url = URL(string: "http://127.0.0.1:\(actual)")!
                     baseURL = url
                     return url
                 }
-                l.cancel()
             } catch {
                 continue
             }
@@ -64,12 +49,50 @@ final class LocalServer: @unchecked Sendable {
         return nil
     }
 
-    private func accept(_ connection: NWConnection) {
-        connection.start(queue: queue)
-        receive(connection, buffer: Data())
+    private func listen(_ parameters: NWParameters, isCheck: Bool) throws -> (NWListener, UInt16)? {
+        let l = try NWListener(using: parameters)
+        let semaphore = DispatchSemaphore(value: 0)
+        let state = StateBox()
+        l.stateUpdateHandler = { value in
+            switch value {
+            case .ready:
+                state.ready = true
+                semaphore.signal()
+            case .failed, .cancelled:
+                semaphore.signal()
+            default:
+                break
+            }
+        }
+        l.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            connection.start(queue: self.queue)
+            self.receive(connection, buffer: Data(), isCheck: isCheck)
+        }
+        l.start(queue: queue)
+        _ = semaphore.wait(timeout: .now() + 2)
+        if state.ready, let port = l.port?.rawValue, port != 0 { return (l, port) }
+        l.cancel()
+        return nil
     }
 
-    private func receive(_ connection: NWConnection, buffer: Data) {
+    /// Another address, where only the page of Turbo's checkbox answers. `host` is this device or its address in the home network.
+    func openCheck(at host: String) -> String? {
+        if checkListeners[host]?.state != .ready {
+            checkListeners[host]?.cancel()
+            let parameters = NWParameters.tcp
+            parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: .any)
+            checkListeners[host] = try? listen(parameters, isCheck: true)?.0
+        }
+        return checkListeners[host]?.port.map { "http://\(host):\($0.rawValue)" }
+    }
+
+    func closeCheck() {
+        checkListeners.values.forEach { $0.cancel() }
+        checkListeners = [:]
+    }
+
+    private func receive(_ connection: NWConnection, buffer: Data, isCheck: Bool) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 32 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { connection.cancel(); return }
             var buf = buffer
@@ -82,31 +105,32 @@ final class LocalServer: @unchecked Sendable {
                 let head = String(decoding: buf[..<end.lowerBound], as: UTF8.self)
                 var body = Data(buf[end.upperBound...])
                 let length = LocalServer.requestLength(head)
+                if isCheck, length > 256 * 1024 { connection.cancel(); return }
                 if body.count < length {
-                    self.receiveBody(connection, head: head, body: body, length: length)
+                    self.receiveBody(connection, head: head, body: body, length: length, isCheck: isCheck)
                     return
                 }
                 if body.count > length { body = body.prefix(length) }
-                self.handle(head, body: body, on: connection)
+                self.handle(head, body: body, on: connection, isCheck: isCheck)
             } else if isComplete || error != nil {
                 connection.cancel()
             } else {
-                self.receive(connection, buffer: buf)
+                self.receive(connection, buffer: buf, isCheck: isCheck)
             }
         }
     }
 
-    private func receiveBody(_ connection: NWConnection, head: String, body: Data, length: Int) {
+    private func receiveBody(_ connection: NWConnection, head: String, body: Data, length: Int, isCheck: Bool) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { connection.cancel(); return }
             var buf = body
             if let data { buf.append(data) }
             if buf.count >= length {
-                self.handle(head, body: buf.prefix(length), on: connection)
+                self.handle(head, body: buf.prefix(length), on: connection, isCheck: isCheck)
             } else if isComplete || error != nil {
                 connection.cancel()
             } else {
-                self.receiveBody(connection, head: head, body: buf, length: length)
+                self.receiveBody(connection, head: head, body: buf, length: length, isCheck: isCheck)
             }
         }
     }
@@ -120,7 +144,7 @@ final class LocalServer: @unchecked Sendable {
         return 0
     }
 
-    private func handle(_ head: String, body: Data, on connection: NWConnection) {
+    private func handle(_ head: String, body: Data, on connection: NWConnection, isCheck: Bool) {
         let lines = head.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else { connection.cancel(); return }
         let parts = requestLine.split(separator: " ", omittingEmptySubsequences: false)
@@ -138,7 +162,13 @@ final class LocalServer: @unchecked Sendable {
         let base = baseURL?.absoluteString ?? "http://127.0.0.1:\(listener?.port?.rawValue ?? 0)"
         Task { [weak self] in
             guard let self else { return }
-            let reply = await self.route(method: method, path: path, params: params, headers: headers, body: body, base: base)
+            let reply = if isCheck {
+                await Turbo.shared.check(method: method, path: path, target: target, headers: headers, body: body)
+            } else if let turbo = await Turbo.shared.route(path: path, target: target, params: params, headers: headers, base: base) {
+                turbo
+            } else {
+                await self.route(method: method, path: path, params: params, headers: headers, body: body, base: base)
+            }
             self.send(reply, on: connection, headOnly: method == "HEAD")
         }
     }
@@ -238,6 +268,7 @@ final class LocalServer: @unchecked Sendable {
         }
         var text = "HTTP/1.1 \(reply.status) \(LocalServer.reason(reply.status))\r\n"
         for (name, value) in headers { text += "\(name): \(value)\r\n" }
+        for cookie in reply.cookies { text += "Set-Cookie: \(cookie)\r\n" }
         text += "\r\n"
         var data = Data(text.utf8)
         if !headOnly && reply.status != 204 { data.append(reply.body) }
