@@ -423,7 +423,7 @@ private struct SubtitlePreview: View {
         }
     }
 
-    private var styled: Text {
+    private var styled: some View {
         let base = Text(text).foregroundColor(colorFromARGB(textColor))
         let outline = colorFromARGB(edgeColor)
         // Outline/drop shadow are approximated with layered shadows.
