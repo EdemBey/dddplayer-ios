@@ -10,7 +10,7 @@ build() {
   [ $platform = iOS ] && sdk=iphoneos || sdk=appletvos
   xcodebuild -project DDDPlayer.xcodeproj -scheme DDDPlayer -configuration Release -destination "generic/platform=$platform" \
     -derivedDataPath "build/release-$platform" CODE_SIGNING_ALLOWED=NO build > "build/release-$platform.log" 2>&1 \
-    || { grep 'error:' "build/release-$platform.log"; exit 1; }
+    || { grep 'error:' "build/release-$platform.log" || tail -40 "build/release-$platform.log"; exit 1; }
   mkdir -p "build/ipa/$platform/Payload"
   cp -R "build/release-$platform/Build/Products/Release-$sdk/DDDPlayer.app" "build/ipa/$platform/Payload/"
   (cd "build/ipa/$platform" && zip -qry "../DDDPlayer-$version-$platform.ipa" Payload)
@@ -19,4 +19,5 @@ build() {
 build iOS & ios=$!
 build tvOS & tvos=$!
 wait $ios; wait $tvos
+python3 scripts/altstore-source.py "build/ipa/DDDPlayer-$version-iOS.ipa" "$version" > build/ipa/apps.json
 ls -lh build/ipa

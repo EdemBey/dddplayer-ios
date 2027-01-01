@@ -72,7 +72,7 @@ struct PlayerBarTV: View {
         }
         if let voiceover = player.voiceovers.first(where: { $0.id == player.voiceover }) {
             list.append(voiceover.name)
-        } else if let audio = engine.audioTracks.first(where: { $0.id == engine.activeAudioTrackIndex }), engine.audioTracks.count > 1 {
+        } else if let audio = player.audioTracks.first(where: { $0.id == player.activeAudioTrack }), player.audioTracks.count > 1 {
             list.append(player.audioName(audio))
         }
         if engine.isSubtitleActive, let subtitle = engine.subtitleTracks.first(where: { $0.id == engine.activeSubtitleTrackIndex }) {
@@ -97,7 +97,7 @@ struct PlayerBarTV: View {
             if !hidden.contains("speed") {
                 button(.speed, "Speed", "gauge.with.needle", text: abs(engine.playbackRate - 1) > 0.001 ? PlayerLogic.speedText(engine.playbackRate) : nil)
             }
-            if engine.audioTracks.count > 1 || player.voiceovers.count > 1, !hidden.contains("audio") { button(.audio, "Audio", "waveform") }
+            if player.audioTracks.count > 1 || player.voiceovers.count > 1, !hidden.contains("audio") { button(.audio, "Audio", "waveform") }
             if !hidden.contains("subtitles") { button(.subtitles, "Subtitles", engine.isSubtitleActive ? "captions.bubble.fill" : "captions.bubble") }
             if !hidden.contains("resize") { button(.scale, "Scale", "aspectratio") }
             button(.main, "Settings", "ellipsis")

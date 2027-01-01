@@ -210,7 +210,8 @@ final class Lampa: NSObject, ObservableObject {
     /// Without them Lampa takes an iPad and a phone turned sideways for a TV. The user can change it in Lampa's settings.
     private static var touchDefaults: String {
         #if os(tvOS)
-        ""
+        // WebKit reports touch points here too, and Lampa's defaults.js would take the Apple TV for a phone
+        "try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0}})}catch(e){}"
         #else
         """
         try{if(!localStorage.getItem('navigation_type')){localStorage.setItem('navigation_type','touch');

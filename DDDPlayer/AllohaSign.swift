@@ -181,10 +181,11 @@ enum AllohaSign {
         return String(url[...at])
     }
 
-    /// Rewrites every URI in an HLS playlist. Segments carry their start second, tags and variants do not.
-    static func mapPlaylist(_ text: String, _ playlistUrl: String, _ proxy: (String, Double?) -> String) -> String {
+    /// Rewrites every URI in an HLS playlist. Segments carry their start second and their number, tags and variants do not.
+    static func mapPlaylist(_ text: String, _ playlistUrl: String, _ proxy: (String, Double?, Int) -> String) -> String {
         var start = 0.0
         var dur: Double? = nil
+        var n = 0
         var lines: [String] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(line)
@@ -195,14 +196,33 @@ enum AllohaSign {
                 dur = Double(head) ?? 0
             }
             if l.hasPrefix("#") {
-                lines.append(mapTagURIs(line) { proxy(resolve($0, playlistUrl), nil) })
+                lines.append(mapTagURIs(line) { proxy(resolve($0, playlistUrl), nil, 0) })
                 continue
             }
-            let out = proxy(resolve(l, playlistUrl), dur == nil ? nil : start)
-            if let d = dur { start += d; dur = nil }
+            let out = proxy(resolve(l, playlistUrl), dur == nil ? nil : start, n)
+            if let d = dur { start += d; dur = nil; n += 1 }
             lines.append(out)
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Where the viewer is, by the segments his player asks for: they follow one another. What asks for a segment here and there
+    /// (DDD's pictures for seeking) is not him: reported as his place, it had him jump all over the episode, and the CDN blocked
+    /// the session.
+    final class Place {
+        private var last = -1
+        private var apart: [Int] = [] // the last ones that did not follow: a seek, once the next one follows it
+
+        /// A segment was served: its number in the playlist. Whether it is the viewer's.
+        func served(_ n: Int) -> Bool {
+            if n == last { return false } // asked again
+            if last >= 0 && n != last + 1 && !apart.contains(n - 1) {
+                apart = Array((apart + [n]).suffix(3))
+                return false
+            }
+            last = n
+            return true
+        }
     }
 
     /// Replaces every URI="..." attribute of an HLS tag.
@@ -264,12 +284,10 @@ final class AllohaSource {
 struct AllohaError: Error, LocalizedError {
     let message: String
     var until: Double?
-    var isDeadline = false
 
-    init(_ message: String, until: Double? = nil, isDeadline: Bool = false) {
+    init(_ message: String, until: Double? = nil) {
         self.message = message
         self.until = until
-        self.isDeadline = isDeadline
     }
 
     var errorDescription: String? { message }

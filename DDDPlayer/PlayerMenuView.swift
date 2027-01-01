@@ -81,9 +81,9 @@ struct PlayerMenuView: View {
     /// The chosen row of a page; the remote starts from it.
     private func selected(on page: PlayerMenuPage) -> AnyHashable? {
         switch page {
-        case .main: engine.audioTracks.count > 1 || player.voiceovers.count > 1 ? PlayerMenuPage.audio : PlayerMenuPage.subtitles
+        case .main: player.audioTracks.count > 1 || player.voiceovers.count > 1 ? PlayerMenuPage.audio : PlayerMenuPage.subtitles
         case .speed: PlayerLogic.speeds.first { abs($0 - engine.playbackRate) < 0.001 }.map { AnyHashable($0) } ?? AnyHashable(PlayerMenuPage.customSpeed)
-        case .audio: player.voiceovers.count > 1 ? player.voiceover.map { AnyHashable($0) } : engine.activeAudioTrackIndex.map { AnyHashable($0) }
+        case .audio: player.voiceovers.count > 1 ? player.voiceover.map { AnyHashable($0) } : player.activeAudioTrack.map { AnyHashable($0) }
         case .subtitles: engine.isSubtitleActive ? engine.activeSubtitleTrackIndex.map { AnyHashable($0) } : AnyHashable(-1)
         case .quality: player.item?.url
         case .scale: picture.resize == .scale ? AnyHashable(PlayerMenuPage.zoom) : AnyHashable(picture.resize)
@@ -149,8 +149,8 @@ struct PlayerMenuView: View {
     private var main: some View {
         MenuList(selected: target) {
             Section {
-                if engine.audioTracks.count > 1 || player.voiceovers.count > 1 {
-                    link(.audio, "Audio", detail: engine.audioTracks.first { $0.id == engine.activeAudioTrackIndex }.map(player.audioName))
+                if player.audioTracks.count > 1 || player.voiceovers.count > 1 {
+                    link(.audio, "Audio", detail: player.audioTracks.first { $0.id == player.activeAudioTrack }.map(player.audioName))
                 }
                 link(.subtitles, "Subtitles", detail: engine.isSubtitleActive ? engine.subtitleTracks.first { $0.id == engine.activeSubtitleTrackIndex }.map(PlayerLogic.trackName) : String(localized: "Off"))
                 if !player.chapters.isEmpty { link(.chapters, "Chapters", detail: nil) }
@@ -202,8 +202,8 @@ struct PlayerMenuView: View {
                     row(voiceover.name, id: voiceover.id, isOn: voiceover.id == player.voiceover) { player.select(voiceover); close() }
                 }
             } else {
-                ForEach(engine.audioTracks) { track in
-                    row(player.audioName(track), id: track.id, isOn: track.id == engine.activeAudioTrackIndex) { player.selectAudio(track.id); close() }
+                ForEach(player.audioTracks) { track in
+                    row(player.audioName(track), id: track.id, isOn: track.id == player.activeAudioTrack) { player.selectAudio(track.id); close() }
                 }
                 link(.audioDelay, "Audio delay", detail: PlayerLogic.delayText(player.audioDelay))
             }

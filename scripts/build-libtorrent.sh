@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds Torrent/libtorrent.xcframework (static, arm64) for iOS, tvOS, their simulators and macOS (for `swift test`).
+# PLATFORMS="ios tvos" builds only these (the release IPAs need no more).
 # Same libtorrent commit and patch as the Android player; OpenSSL is the one Torrent/Package.swift links.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,6 +9,7 @@ LT_COMMIT=a01469c8d1f88dd83bed458ffccffab2727b9d2a
 BOOST_SHA=9de758db755e8330a01d995b0a24d09798048400ac25c03fc5ea9be364b13c93
 SSL=https://github.com/mpvkit/openssl-build/releases/download/3.3.5
 JOBS=${JOBS:-3} # per platform; all platforms build at once
+PLATFORMS=${PLATFORMS:-ios ios-sim tvos tvos-sim macos}
 
 mkdir -p build && cd build
 [ -f boost.tar.gz ] || curl -fL -o boost.tar.gz https://archives.boost.io/release/1.89.0/source/boost_1_89_0.tar.gz
@@ -39,15 +41,21 @@ build() { # name, sdk, CMake system, minimum OS, OpenSSL slice
   cmake --build "lt-$1" -j "$JOBS" --target torrent-rasterbar >> "lt-$1.log" 2>&1
 }
 pids=()
-build ios iphoneos iOS 16.0 ios-arm64 & pids+=($!)
-build ios-sim iphonesimulator iOS 16.0 ios-arm64_x86_64-simulator & pids+=($!)
-build tvos appletvos tvOS 16.0 tvos-arm64_arm64e & pids+=($!)
-build tvos-sim appletvsimulator tvOS 16.0 tvos-arm64_x86_64-simulator & pids+=($!)
-build macos macosx Darwin 13.0 macos-arm64_x86_64 & pids+=($!)
+for n in $PLATFORMS; do
+  case $n in
+    ios) build ios iphoneos iOS 16.0 ios-arm64 & ;;
+    ios-sim) build ios-sim iphonesimulator iOS 16.0 ios-arm64_x86_64-simulator & ;;
+    tvos) build tvos appletvos tvOS 16.0 tvos-arm64_arm64e & ;;
+    tvos-sim) build tvos-sim appletvsimulator tvOS 16.0 tvos-arm64_x86_64-simulator & ;;
+    macos) build macos macosx Darwin 13.0 macos-arm64_x86_64 & ;;
+    *) echo "unknown platform $n" >&2; exit 1 ;;
+  esac
+  pids+=($!)
+done
 for p in "${pids[@]}"; do wait "$p" || { echo "failed, see build/lt-*.log" >&2; exit 1; }; done
 
 args=()
-for n in ios ios-sim tvos tvos-sim macos; do
+for n in $PLATFORMS; do
   libs=$(find "lt-$n" -name '*.a')
   mkdir -p "out/$n" && xcrun libtool -static -o "out/$n/libtorrent.a" $libs 2>/dev/null
   args+=(-library "out/$n/libtorrent.a")

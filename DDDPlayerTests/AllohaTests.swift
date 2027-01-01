@@ -38,7 +38,7 @@ import UIKit
 }
 
 @Test func allohaMapPlaylist() {
-    var seen: [(String, Double?)] = []
+    var seen: [(String, Double?, Int)] = []
     let pl = [
         "#EXTM3U",
         "#EXT-X-MAP:URI=\"init.mp4\"",
@@ -49,18 +49,69 @@ import UIKit
         "stray.m4s",
         "#EXT-X-ENDLIST",
     ].joined(separator: "\n")
-    _ = AllohaSign.mapPlaylist(pl, "https://cdn.example/0/x/index.m3u8") { url, t in
-        seen.append((String(url.split(separator: "/").last ?? ""), t))
+    _ = AllohaSign.mapPlaylist(pl, "https://cdn.example/0/x/index.m3u8") { url, t, n in
+        seen.append((String(url.split(separator: "/").last ?? ""), t, n))
         return url
     }
     #expect(seen.map(\.0) == ["init.mp4", "seg-1.m4s", "seg-2.m4s", "seg-3.m4s", "stray.m4s"])
     #expect(seen.map(\.1) == [nil, 0, 6, 10, nil])
+    #expect(seen.map(\.2) == [0, 0, 1, 2, 3]) // the segments' numbers: the heartbeat follows consecutive ones only
     var variants: [Double?] = []
-    _ = AllohaSign.mapPlaylist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nindex-1.m3u8", "https://cdn.example/0/x/master.m3u8") { url, t in
+    _ = AllohaSign.mapPlaylist("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nindex-1.m3u8", "https://cdn.example/0/x/master.m3u8") { url, t, _ in
         variants.append(t)
         return url
     }
     #expect(variants == [nil])
+}
+
+@Test func allohaPlaceIsTheViewersAlone() {
+    let p = AllohaSign.Place()
+    func all(_ n: Int...) -> [Bool] { n.map { p.served($0) } }
+    #expect(all(190, 272, 25, 191, 191, 211, 4, 192) == [true, false, false, true, false, false, false, true])
+    // a seek: one alone is not the viewer's yet
+    #expect(all(20, 300, 21, 22) == [false, false, true, true])
+}
+
+@Test func allohaTrustsOnlyPublicHosts() {
+    let tokens = "?token_movie=m&token=t"
+    for (url, ok) in [
+        ("https://a.stravers.live/" + tokens, true), ("https://sansa.standoffyc.com/", true),
+        ("http://sansa.standoffyc.com/", false), ("https://evilstandoffyc.com/", false), ("https://standoffyc.com.evil.com/", false),
+        // a domain that moved: named by the page's own tokens, as kinobox names it
+        ("https://Sansa.next-domain.com/" + tokens, true), ("https://sansa.next-domain.com/?token=t", false),
+        ("http://sansa.next-domain.com/" + tokens, false),
+        ("https://127.0.0.1/" + tokens, false), ("https://localhost/" + tokens, false), ("https://192.168.1.2/" + tokens, false),
+        ("https://nas.local/" + tokens, false), ("https://router.lan/" + tokens, false),
+        ("https://a.com:8443/" + tokens, false), ("https://[::1]/" + tokens, false),
+        ("junk", false), ("", false),
+    ] {
+        #expect(Alloha.isAllowedIframe(url) == ok, "\(url)")
+    }
+    #expect(!Alloha.isAllowedIframe(nil))
+}
+
+@Test func allohaIdCardChecksTheImdbId() {
+    let tv = (serial: true, imdb: "tt0903747")
+    func card(_ imdb: String?, seasons: Bool = true) -> String {
+        let fields = (imdb.map { "\"id_imdb\":\"\($0)\"," } ?? "") + "\"id_kp\":404900" + (seasons ? ",\"seasons\":{\"1\":{}}" : "")
+        return "{\"status\":\"success\",\"data\":{\(fields)}}"
+    }
+    #expect(Alloha.idCard(card(nil), serial: tv.serial, imdb: tv.imdb) == 404900)
+    #expect(Alloha.idCard(card(nil), serial: false, imdb: tv.imdb) == 0)
+    #expect(Alloha.idCard(#"{"data":[]}"#, serial: true, imdb: tv.imdb) == 0)
+    #expect(Alloha.idCard("junk", serial: true, imdb: tv.imdb) == 0)
+    #expect(Alloha.idCard(card("tt0903747"), serial: true, imdb: tv.imdb) == 404900)
+    #expect(Alloha.idCard(card("tt1"), serial: true, imdb: tv.imdb) == 0) // another IMDb id: another title
+    #expect(Alloha.idCard(card("tt1"), serial: true, imdb: "") == 404900)
+}
+
+@Test func allohaQualitiesComeAscending() throws {
+    let json = Alloha.qualitiesJSON(AllohaSign.qualities, base: "http://127.0.0.1:1", src: "https://a.stravers.live/?token_movie=m&token=t")
+    let at = try AllohaSign.qualities.map { try #require(json.range(of: "\"\($0)p\":")).lowerBound }
+    #expect(at == at.sorted())
+    let parsed = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String])
+    #expect(parsed["720p"] == "http://127.0.0.1:1/play.m3u8?q=720&url=" + AllohaSign.encode("https://a.stravers.live/?token_movie=m&token=t"))
+    #expect(Alloha.qualitiesJSON([], base: "", src: "") == "{}")
 }
 
 @Test func allohaSourceFor() {

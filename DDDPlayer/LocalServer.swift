@@ -166,6 +166,13 @@ final class LocalServer: @unchecked Sendable {
                 "Access-Control-Allow-Headers": headers["access-control-request-headers"] ?? "*",
             ])
         }
+        if path == "/ultra.js", method == "GET" || method == "HEAD", let plugins = await Plugins.shared.newest() {
+            return HTTPReply(status: 200, headers: [
+                "Content-Type": LocalServer.mimeType("js"),
+                "Cache-Control": "no-cache",
+                "Content-Length": "\(plugins.count)",
+            ], body: method == "HEAD" ? Data() : plugins)
+        }
         if method == "GET" || method == "HEAD", let file = staticFile(path) {
             if let data = try? Data(contentsOf: file) {
                 return HTTPReply(status: 200, headers: [

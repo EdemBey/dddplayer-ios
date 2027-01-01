@@ -163,3 +163,24 @@ func folderGoesToTheHistory() async throws {
     #expect(player.failure == nil)
 }
 }
+
+/// A master playlist with several voices, each in its own playlist (Collaps): TEST_RUNNER_HLS_VOICES=<its address> xcodebuild test ...
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["HLS_VOICES"] != nil), .timeLimit(.minutes(1)))
+func voicesOfHLSAreListedAndSwitched() async throws {
+    let player = Player()
+    player.engine.volume = 0
+    defer { player.close() }
+    player.open(link: try #require(ProcessInfo.processInfo.environment["HLS_VOICES"]))
+    while player.audioTracks.count < 2 { try await Task.sleep(for: .milliseconds(200)) }
+    let other = try #require(player.audioTracks.first { $0.id != player.activeAudioTrack })
+    player.selectAudio(other.id)
+    try await Task.sleep(for: .seconds(1))
+    #expect(player.activeAudioTrack == other.id)
+    // As after the background
+    let item = player.engine.currentAVPlayer?.currentItem
+    try await player.engine.reloadAtCurrentPosition()
+    while player.engine.currentAVPlayer?.currentItem === item || player.audioTracks.count < 2 { try await Task.sleep(for: .milliseconds(200)) }
+    try await Task.sleep(for: .seconds(1))
+    #expect(player.activeAudioTrack == other.id, "the voice stays")
+}

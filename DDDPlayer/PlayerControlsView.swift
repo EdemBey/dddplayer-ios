@@ -147,7 +147,7 @@ struct PlayerControlsView: View {
             #endif
         case .quality: player.qualities.count > 1
         case .playlist: (player.session?.episodes.count ?? 0) > 1
-        case .audio: engine.audioTracks.count > 1 || player.voiceovers.count > 1
+        case .audio: player.audioTracks.count > 1 || player.voiceovers.count > 1
         case .rotate:
             #if os(iOS)
             true

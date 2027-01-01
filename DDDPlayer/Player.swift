@@ -123,7 +123,10 @@ final class Player: ObservableObject {
         }.store(in: &subscriptions)
         // The tracks come after the load, and in HLS one by one
         Publishers.Merge(engine.$audioTracks.map { _ in }, engine.$subtitleTracks.map { _ in }).sink { [weak self] in
-            Task { @MainActor in self?.applyTracks() }
+            Task { @MainActor in
+                await self?.readHLSAudio()
+                self?.applyTracks()
+            }
         }.store(in: &subscriptions)
         // A cover in the file (a Matroska attachment) is the picture of the card when Lampa gave no poster
         engine.$metadata.compactMap { $0?.artworkData }.sink { [weak self] data in
@@ -601,16 +604,64 @@ final class Player: ObservableObject {
         item.voiceovers = item.voiceovers.map { var voiceover = $0; voiceover.selected = $0.url == chosen.url; return voiceover }
     }
 
-    /// By the user: remembered, unlike `engine.selectAudioTrack`.
+    /// The voices of an HLS stream with separate audio playlists. AVPlayer plays it, and the engine lists only the voice it plays.
+    private struct HLSAudio {
+        let item: AVPlayerItem
+        var group: AVMediaSelectionGroup?
+        var tracks: [TrackInfo] = []
+    }
+    @Published private var hlsAudio: HLSAudio?
+    /// The chosen one: the engine opens the stream anew after the background, and AVPlayer starts with its own.
+    private var hlsVoice: Int?
+
+    /// Of the playing stream, when it has several voices.
+    private var hlsVoices: HLSAudio? {
+        guard engine.videoRoute == .remoteBypass, let hlsAudio, hlsAudio.item === engine.currentAVPlayer?.currentItem, hlsAudio.tracks.count > 1 else { return nil }
+        return hlsAudio
+    }
+
+    var audioTracks: [TrackInfo] { hlsVoices?.tracks ?? engine.audioTracks }
+
+    var activeAudioTrack: Int? {
+        guard let voices = hlsVoices, let group = voices.group else { return engine.activeAudioTrackIndex }
+        return voices.item.currentMediaSelection.selectedMediaOption(in: group)
+            .flatMap { group.options.firstIndex(of: $0) }.map { voices.tracks[$0].id }
+    }
+
+    private func readHLSAudio() async {
+        guard engine.videoRoute == .remoteBypass, let item = engine.currentAVPlayer?.currentItem, hlsAudio?.item !== item,
+              let played = engine.audioTracks.first else { return }
+        let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+        var tracks: [TrackInfo] = []
+        for (index, option) in (group?.options ?? []).enumerated() {
+            let title = option.commonMetadata.first { $0.commonKey == .commonKeyTitle }
+            let name = try? await title?.load(.stringValue)
+            tracks.append(TrackInfo(id: played.id + index, name: name ?? option.displayName, codec: played.codec,
+                                    language: option.extendedLanguageTag, isDefault: option == group?.defaultOption))
+        }
+        guard item === engine.currentAVPlayer?.currentItem else { return }
+        hlsAudio = HLSAudio(item: item, group: group, tracks: tracks)
+        if let hlsVoice, hlsVoice != activeAudioTrack { selectTrack(audio: hlsVoice) }
+    }
+
+    private func selectTrack(audio id: Int) {
+        guard let voices = hlsVoices, let group = voices.group else { return engine.selectAudioTrack(index: id) }
+        guard let index = voices.tracks.firstIndex(where: { $0.id == id }) else { return }
+        objectWillChange.send()
+        hlsVoice = id
+        voices.item.select(group.options[index], in: group)
+    }
+
+    /// By the user: remembered, unlike `selectTrack`.
     func selectAudio(_ index: Int) {
-        guard let track = engine.audioTracks.first(where: { $0.id == index }) else { return engine.selectAudioTrack(index: index) }
+        guard let track = audioTracks.first(where: { $0.id == index }) else { return engine.selectAudioTrack(index: index) }
         audioByUser = true
         audioResolved = true
         sessionAudio = TrackLogic.audioSignature(track)
         // Once per video, the last choice: not every track that was tried on the way
         if Settings.int(.audioMemory) == 2 { TrackLogic.recordAudioChoice(sessionAudio!, label: audioName(track)) }
         remember(audio: index)
-        engine.selectAudioTrack(index: index)
+        selectTrack(audio: index)
     }
 
     /// nil turns them off.
@@ -637,7 +688,7 @@ final class Player: ObservableObject {
 
     /// The name of an audio track: the app knows the names of the tracks of its streams (X-DDD-Audio), the file often does not.
     func audioName(_ track: TrackInfo) -> String {
-        let position = engine.audioTracks.firstIndex { $0.id == track.id } ?? -1
+        let position = audioTracks.firstIndex { $0.id == track.id } ?? -1
         let hint = item?.audioNames.indices.contains(position) == true ? item?.audioNames[position] : nil
         return hint.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? PlayerLogic.trackName(track)
     }
@@ -646,9 +697,11 @@ final class Player: ObservableObject {
     /// in HLS they come one by one. Each is decided once per video.
     private func applyTracks() {
         guard session != nil, videoLoaded else { return }
-        let audio = engine.audioTracks, subtitles = engine.subtitleTracks
+        let audio = audioTracks, subtitles = engine.subtitleTracks
         let memory = remembered()
-        if !audioResolved, !audio.isEmpty {
+        // Of HLS only the playing voice is known until the others are read
+        let voicesAreKnown = engine.videoRoute != .remoteBypass || hlsAudio?.item === engine.currentAVPlayer?.currentItem
+        if !audioResolved, !audio.isEmpty, voicesAreKnown {
             audioResolved = true
             let mode = Settings.int(.audioMemory)
             let signatures = (sessionAudio.map { [$0] } ?? []) + (mode == 2 ? TrackLogic.audioStats.map(\.signature) : [])
@@ -656,9 +709,9 @@ final class Player: ObservableObject {
             let saved = sessionAudio == nil || mode == 0 ? memory.audio.flatMap { id in audio.first { $0.id == id } } : nil
             let pick = item?.audioPick.flatMap { audio.indices.contains($0) ? audio[$0] : nil }
             let target = saved ?? (sessionAudio == nil ? pick : nil) ?? (mode == 0 ? nil : TrackLogic.rememberedAudio(audio, signatures: signatures))
-            if let target, target.id != engine.activeAudioTrackIndex { engine.selectAudioTrack(index: target.id) }
+            if let target, target.id != activeAudioTrack { selectTrack(audio: target.id) }
         }
-        if !subtitlesResolved, !subtitles.isEmpty || sessionSubtitles == TrackLogic.subtitlesOffSignature {
+        if !subtitlesResolved, voicesAreKnown, !subtitles.isEmpty || sessionSubtitles == TrackLogic.subtitlesOffSignature {
             subtitlesResolved = true
             var target: TrackLogic.Subtitles?
             if let signature = sessionSubtitles {
@@ -667,7 +720,7 @@ final class Player: ObservableObject {
                 target = id < 0 ? .off : subtitles.first { $0.id == id }.map { .track($0) }
             }
             if target == nil, sessionSubtitles != nil || memory.subtitles == nil {
-                let language = audio.first { $0.id == engine.activeAudioTrackIndex }?.language
+                let language = audio.first { $0.id == activeAudioTrack }?.language
                 target = TrackLogic.autoSubtitles(subtitles, mode: Settings.int(.subtitleAuto),
                                                   preferred: TrackLogic.preferredLanguages(Settings.string(.subtitleLanguage)), audioLanguage: language)
             }
@@ -852,6 +905,7 @@ final class Player: ObservableObject {
         (movedSteps, lastPosition) = (0, 0)
         videoLoaded = false
         audioResolved = false
+        hlsVoice = nil
         subtitlesResolved = false
         audioByUser = false
         autoSkipped = []

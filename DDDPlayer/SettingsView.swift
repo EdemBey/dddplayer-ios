@@ -746,6 +746,7 @@ private struct AppSettings: View {
                 NavigationLink("Device diagnostics") { DeviceInfoView() }
                 NavigationLink("Licenses") { LicensesView() }
                 LabeledContent("Version", value: version)
+                UpdateRow()
             }
             Section {
                 Button("Reset all settings", role: .destructive) { confirmingReset = true }

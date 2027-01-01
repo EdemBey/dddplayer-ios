@@ -40,7 +40,7 @@ final class AllohaEpisode {
 
 final class AllohaSession {
     let key: String
-    let src: String
+    var src: String
     let info: AllohaEpisode
     var q: String
     var track: String
@@ -50,6 +50,7 @@ final class AllohaSession {
     var wsOpen = false
     var edgeWait: EdgeWait?
     var edgeTimer: Task<Void, Never>?
+    var place = AllohaSign.Place()
     var pos: Double = 0
     var reportedPos: Double?
     var bytes: Double = 0
@@ -140,6 +141,8 @@ actor Alloha {
     static let sessionBlock: Double = 60 * 1000
     static let refreshEvery: Double = 2 * 60 * 1000
     static let recoverQuiet: Double = 15 * 1000
+    /// How long one segment waits out a block. Refused at once, a player uses up its tries in twenty seconds and gives up.
+    static let hold: Double = 45 * 1000
     static let tickInterval: Double = 30
 
     static let tokenKey = "allohaToken"
@@ -153,6 +156,8 @@ actor Alloha {
     private var origins: [String: String] = [:]
     private var moves: [String: String] = [:]
     private var refreshes: [String: (at: Double, task: Task<Bool, Never>?)] = [:]
+    /// Blocked with no new session to be had then: the viewer's place waits here for one (revive).
+    private var parked: [String: (at: Double, s: AllohaSession)] = [:]
     private var cdnHosts = Set<String>()
     private var kpKnown: [String: (kp: Int, at: Double, byId: Bool)] = [:]
     private var kpNone: [String: Double] = [:]
@@ -617,7 +622,8 @@ actor Alloha {
         infos.removeValue(forKey: AllohaSign.episodeKey(s.src))
     }
 
-    private func sessionFor(src: String, want: String) async throws -> AllohaSession {
+    /// from: the session this one goes on for: the viewer's place and the bytes, before the socket's first report names them.
+    private func sessionFor(src: String, want: String, from: AllohaSession? = nil) async throws -> AllohaSession {
         let info = try await iframeInfo(src)
         guard let source = AllohaSign.sourceFor(info, src) else { throw AllohaError("no qualities") }
         let q = try AllohaSign.pickQuality(source.qualities, want)
@@ -626,11 +632,16 @@ actor Alloha {
         if var hit = sessions[key], let edge = hit.s.edge, !edge.isEmpty {
             hit.t = Alloha.nowMs()
             sessions[key] = hit
-            hit.s.q = q
             return hit.s
         }
         if let task = pendingSessions[key] { return try await task.value }
         let s = AllohaSession(key: key, src: src, info: info, q: q, track: track)
+        if let from {
+            s.place = from.place
+            s.pos = from.pos
+            s.reportedPos = from.reportedPos
+            s.bytes = from.bytes
+        }
         let task = Task { () throws -> AllohaSession in
             do {
                 try await self.connect(s)
@@ -760,11 +771,12 @@ actor Alloha {
         for (key, hit) in infos where now - hit.t > Alloha.infoTTL { infos.removeValue(forKey: key) }
         for (key, until) in failures where now >= until { failures.removeValue(forKey: key) }
         for (key, until) in sessionBlocks where now >= until { sessionBlocks.removeValue(forKey: key) }
+        for (key, hit) in parked where now - hit.at > Alloha.sessionTTL { parked.removeValue(forKey: key) }
         for (key, hit) in recoveries where hit.task == nil && now - hit.at > 5 * 60 * 1000 { recoveries.removeValue(forKey: key) }
         for (key, hit) in refreshes where hit.task == nil && now - hit.at > Alloha.refreshEvery { refreshes.removeValue(forKey: key) }
         for key in origins.keys {
             let ep = String(key.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
-            if infos[ep] == nil && pending[ep] == nil && refreshes[ep] == nil {
+            if infos[ep] == nil && pending[ep] == nil && refreshes[ep] == nil && parked[ep] == nil {
                 origins.removeValue(forKey: key)
                 moves.removeValue(forKey: key)
             }
@@ -789,10 +801,13 @@ actor Alloha {
             } else if s.ws == nil {
                 Task { [weak self] in
                     guard let self else { return }
+                    guard await self.isCurrent(s) else { return }
                     do {
                         try await self.connect(s)
                     } catch {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        // replaced meanwhile: connecting this one would close the socket of its successor
+                        guard await self.isCurrent(s) else { return }
                         do {
                             try await self.connect(s)
                         } catch {
@@ -804,6 +819,8 @@ actor Alloha {
         }
         return !sessions.isEmpty || !infos.isEmpty
     }
+
+    private func isCurrent(_ s: AllohaSession) -> Bool { sessions[s.key]?.s === s }
 
     private func dropEpisodeAndCleanup(_ s: AllohaSession) {
         dropEpisode(s)
@@ -835,10 +852,10 @@ actor Alloha {
                 s.info.guardToken = try await self.signGuard(s.info.src, s.info.origin, s.info.id)
                 self.dropSession(s)
                 do {
-                    _ = try await self.sessionFor(src: s.src, want: s.q)
+                    _ = try await self.sessionFor(src: s.src, want: s.q, from: s)
                 } catch {
                     self.infos.removeValue(forKey: key)
-                    _ = try await self.sessionFor(src: s.src, want: s.q)
+                    _ = try await self.sessionFor(src: s.src, want: s.q, from: s)
                 }
                 self.recoveries[key] = (at: Alloha.nowMs(), task: nil)
             } catch {
@@ -867,20 +884,18 @@ actor Alloha {
         let task = Task { () -> Bool in
             var ok = false
             do {
-                let old = self.sessions[key]?.s
-                if let old { self.dropSession(old) }
+                let live = self.sessions[key]?.s
+                let old = live ?? self.parked[key]?.s
+                if let live { self.dropSession(live) }
                 self.infos.removeValue(forKey: key)
                 let info = try await self.iframeInfo(src)
                 guard let source = AllohaSign.sourceFor(info, src) else { throw AllohaError("no qualities") }
                 let q = try AllohaSign.pickQuality(source.qualities, want)
-                let s = try await self.sessionFor(src: src, want: q)
-                if let old {
-                    s.pos = old.pos
-                    s.reportedPos = old.reportedPos
-                    s.bytes = old.bytes
-                }
+                let s = try await self.sessionFor(src: src, want: q, from: old)
+                self.parked.removeValue(forKey: key)
                 guard let masterUrl = source.qualities[q] else { throw AllohaError("no qualities") }
-                let r = try await self.cdnFetch(src, q, masterUrl)
+                // not cdnFetch: blocked again, it would wait for this very refresh
+                let r = try await self.fetch("GET", masterUrl, headers: self.headersFor(s))
                 let master = r.text
                 let line = master.split(separator: "\n", omittingEmptySubsequences: false)
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -900,10 +915,52 @@ actor Alloha {
         return await task.value
     }
 
+    /// A segment of a parked episode: it waits until the block's quiet minute is over, and one more session is asked for.
+    private func revive(_ src: String, _ want: String) async throws {
+        let key = AllohaSign.episodeKey(src)
+        let end = Alloha.nowMs() + Alloha.hold
+        while parked[key] != nil && sessions[key] == nil {
+            if Alloha.nowMs() >= (sessionBlocks[key] ?? 0) {
+                if refreshes[key]?.task == nil { refreshes.removeValue(forKey: key) } // the quiet minute was the wait
+                if await refreshEpisode(src, want) { return }
+                if parked[key] != nil { sessionBlocks[key] = Alloha.nowMs() + Alloha.sessionBlock }
+                throw AllohaError("cdn session blocked")
+            }
+            if Alloha.nowMs() >= end { throw AllohaError("cdn session blocked") }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
+    /// A refused segment of another voice or quality than its session is opened for: the player plays that one, so the session goes
+    /// over to it. Two playlists asked at once (a voice picked in the player) left the session with the one asked last while the
+    /// player played the first, and every segment was refused (stream_token_invalid).
+    /// False: the session is this segment's own, so something else is wrong.
+    private func follow(_ src: String, _ want: String, _ s: AllohaSession) async throws -> Bool {
+        let key = AllohaSign.episodeKey(src)
+        // another segment refused beside this one has replaced it, or is doing it: only ask again
+        if sessions[key]?.s !== s { return sessions[key] != nil || pendingSessions[key] != nil }
+        guard let source = AllohaSign.sourceFor(s.info, src) else { throw AllohaError("no qualities") }
+        let q = try AllohaSign.pickQuality(source.qualities, want)
+        if s.q == q && s.track == Alloha.trackOf(s.info, src) { return false }
+        print("alloha: session goes over to the voice being played")
+        dropSession(s)
+        do {
+            _ = try await sessionFor(src: src, want: q, from: s)
+        } catch {
+            s.src = src // its id died with the socket: the ladder, with this voice
+            s.q = q
+            try await recoverOnce(key, s)
+        }
+        return true
+    }
+
     private func cdnFetch(_ src: String, _ want: String, _ url0: String, extra: [String: String] = [:],
                           timeout: Double = Alloha.timeout) async throws -> AllohaAnswer {
         if let host = URL(string: url0)?.host()?.lowercased() { cdnHosts.insert(host) }
         var url = url0
+        // A closed range is a picture for seeking (DDD), maybe of the voice just left: refused, it opens no new session, or the
+        // video would lose its own. The video's segments are asked whole, or from a byte on.
+        let picture = extra["Range"]?.range(of: #"^bytes=\d+-\d+$"#, options: .regularExpression) != nil
         let delays: [Double] = [300, 1200, 2500]
         for attempt in 0..<3 {
             url = relocate(src, want, url)
@@ -935,17 +992,23 @@ actor Alloha {
                 }
                 return r
             }
+            if picture { return r }
             let vd = r.headers["x-vd"] ?? ""
             if vd == "session_blocked" || vd == "client_blocked" {
+                // a late answer to the session before: the new one is not to be blamed
+                if let live = sessions[AllohaSign.episodeKey(src)]?.s, live !== s { continue }
                 if await refreshEpisode(src, want) { continue }
                 dropSession(s)
+                // the one the refresh opened, refused too
+                if let live = sessions[AllohaSign.episodeKey(src)]?.s { dropSession(live) }
                 infos.removeValue(forKey: AllohaSign.episodeKey(src))
+                parked[AllohaSign.episodeKey(src)] = (at: Alloha.nowMs(), s: s)
                 sessionBlocks[AllohaSign.episodeKey(src)] = Alloha.nowMs() + Alloha.sessionBlock
                 throw AllohaError("cdn blocked the session")
             }
             if attempt == 0 { print("alloha: cdn \(r.status) \(vd)") }
             do {
-                try await recoverOnce(AllohaSign.episodeKey(src), s)
+                if !(try await follow(src, want, s)) { try await recoverOnce(AllohaSign.episodeKey(src), s) }
             } catch {
                 if attempt == 2 { throw error }
                 try? await Task.sleep(nanoseconds: UInt64([300.0, 1200.0][attempt] * 1_000_000))
@@ -956,32 +1019,31 @@ actor Alloha {
 
     // MARK: - Playlist
 
-    private func proxied(_ base: String, _ src: String, _ q: String, _ url: String, _ t: Double?) -> String {
+    private func proxied(_ base: String, _ src: String, _ q: String, _ url: String, _ t: Double?, _ n: Int) -> String {
         if let host = URL(string: url)?.host()?.lowercased() { cdnHosts.insert(host) }
         var out = base + "/s?url=" + AllohaSign.encode(src) + "&q=" + AllohaSign.encode(q) + "&u=" + AllohaSign.encode(url)
-        if let t { out += "&t=" + String(format: "%.1f", t) }
+        if let t { out += "&t=" + String(format: "%.1f", t) + "&n=\(n)" }
         return out
     }
 
     private func rewritePlaylist(_ text: String, _ playlistUrl: String, _ base: String, _ src: String, _ q: String) -> String {
-        AllohaSign.mapPlaylist(text, playlistUrl) { url, t in
-            proxied(base, src, q, url, t)
+        AllohaSign.mapPlaylist(text, playlistUrl) { url, t, n in
+            proxied(base, src, q, url, t, n)
         }
     }
 
     private func playlist(_ base: String, _ src: String, _ want: String) async throws -> String {
+        let key = AllohaSign.episodeKey(src)
+        // Another episode is opened: a waiting segment of the one before must not take the socket back
+        for other in parked.keys where other != key { parked.removeValue(forKey: other) }
         let info = try await iframeInfo(src)
         guard let source = AllohaSign.sourceFor(info, src) else { throw AllohaError("no qualities") }
         let q = try AllohaSign.pickQuality(source.qualities, want)
         guard let masterUrl = source.qualities[q] else { throw AllohaError("no qualities") }
-        let key = AllohaSign.episodeKey(src)
         let track = Alloha.trackOf(info, src)
         if let old = sessions[key]?.s, old.q != q || old.track != track {
             dropSession(old)
-            let s = try await sessionFor(src: src, want: q)
-            s.pos = old.pos
-            s.reportedPos = old.reportedPos
-            s.bytes = old.bytes
+            _ = try await sessionFor(src: src, want: q, from: old)
         }
         let masterRes = try await cdnFetch(src, q, masterUrl)
         let master = masterRes.text
@@ -994,6 +1056,7 @@ actor Alloha {
         let r = try await cdnFetch(src, q, variantUrl)
         let text = r.text
         if !text.contains("#EXTM3U") { throw AllohaError("variant: \(r.status)") }
+        parked.removeValue(forKey: key) // opened anew
         origins[key + "|" + audioOf(src) + "|" + q] = AllohaSign.dirOf(variantUrl)
         moves.removeValue(forKey: key + "|" + audioOf(src) + "|" + q)
         let inf = master.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1018,20 +1081,6 @@ actor Alloha {
         meta.duration = duration
         info.meta[q] = meta
         return rewritePlaylist(text, variantUrl, base, src, q)
-    }
-
-    private static func withDeadline(_ seconds: Double, _ work: @escaping () async throws -> String) async throws -> String {
-        let task = Task { try await work() }
-        return try await withThrowingTaskGroup(of: String.self) { group in
-            group.addTask { try await task.value }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw AllohaError("deadline", isDeadline: true)
-            }
-            guard let result = try await group.next() else { throw AllohaError("deadline", isDeadline: true) }
-            group.cancelAll()
-            return result
-        }
     }
 
     // MARK: - Kinopoisk id (server/kp.mjs)
@@ -1062,10 +1111,13 @@ actor Alloha {
         return out
     }
 
-    private static func idCard(_ body: String, serial: Bool) -> Int {
+    /// The id in Alloha's answer to one IMDb or TMDB id. TMDB numbers films and series apart: a film for a series is another title,
+    /// and so is a card with another IMDb id.
+    static func idCard(_ body: String, serial: Bool, imdb: String) -> Int {
         guard let data = body.data(using: .utf8), let json = jsonObject(data), let dataObject = json["data"] as? [String: Any],
               let kp = Int(stringValue(dataObject["id_kp"])), kp > 0 else { return 0 }
-        return jsTruthy(dataObject["seasons"]) == serial ? kp : 0
+        let other = stringValue(dataObject["id_imdb"])
+        return jsTruthy(dataObject["seasons"]) == serial && !(!imdb.isEmpty && !other.isEmpty && other != imdb) ? kp : 0
     }
 
     private static func sureCard(_ cards: [[String: Any]], serial: Bool, name: String, year: Int, imdb: String) -> Int {
@@ -1108,13 +1160,13 @@ actor Alloha {
                 if !imdb.isEmpty {
                     let body = self.answered(try await self.apiGet(token, "imdb=" + imdb))
                     if body.isEmpty { throw AllohaError("alloha api: no answer") }
-                    kp = Alloha.idCard(body, serial: serial)
+                    kp = Alloha.idCard(body, serial: serial, imdb: imdb)
                     if kp > 0 { byId = true }
                 }
                 if kp == 0 && !tmdb.isEmpty {
                     let body = self.answered(try await self.apiGet(token, "tmdb=" + tmdb))
                     if body.isEmpty { throw AllohaError("alloha api: no answer") }
-                    kp = Alloha.idCard(body, serial: serial)
+                    kp = Alloha.idCard(body, serial: serial, imdb: imdb)
                     if kp > 0 { byId = true }
                 }
                 if kp == 0 && !name.isEmpty {
@@ -1149,13 +1201,20 @@ actor Alloha {
 
     // MARK: - Routes
 
-    private func isAllowedIframe(_ src: String?) -> Bool {
+    /// Alloha's own domains, or a page with its tokens on a public name: Alloha moves (standoffyc.com in December 2026), and
+    /// kinobox names the new one before any list here does. Never a port, an address or a name of the local network.
+    static func isAllowedIframe(_ src: String?) -> Bool {
         guard let src, let u = URLComponents(string: src),
               u.scheme?.lowercased() == "https", let host = u.host?.lowercased(), !host.isEmpty else { return false }
-        if host == "stravers.live" || host.hasSuffix(".stravers.live")
-            || host == "standoffyc.com" || host.hasSuffix(".standoffyc.com") { return true }
+        if isOwnDomain(host) { return true }
+        let local = [".local", ".lan", ".home", ".internal", ".arpa"]
+        guard u.port == nil, !local.contains(where: host.hasSuffix), host.range(of: #"^([a-z0-9-]+\.)+[a-z]{2,}$"#, options: .regularExpression) != nil else { return false }
         let names = Set((u.queryItems ?? []).map { $0.name })
         return names.contains("token_movie") && names.contains("token")
+    }
+
+    private static func isOwnDomain(_ host: String) -> Bool {
+        ["stravers.live", "standoffyc.com"].contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     private func isSubtitleHost(_ target: URLComponents) -> Bool {
@@ -1166,6 +1225,15 @@ actor Alloha {
 
     private static func text(_ status: Int, _ body: String, type: String = "text/plain; charset=utf-8") -> HTTPReply {
         HTTPReply(status: status, headers: ["Content-Type": type], body: Data(body.utf8))
+    }
+
+    /// 360p..2160p in that order, as the server lists them: a dictionary would give a random one.
+    static func qualitiesJSON(_ labels: [String], base: String, src: String) -> String {
+        let pairs = labels.map { label in
+            let url = base + "/play.m3u8?q=" + label + "&url=" + AllohaSign.encode(src)
+            return "\"\(label)p\":" + String(decoding: jsonBody(url), as: UTF8.self)
+        }
+        return "{" + pairs.joined(separator: ",") + "}"
     }
 
     private static func json(_ status: Int, _ object: Any) -> HTTPReply {
@@ -1183,6 +1251,9 @@ actor Alloha {
         default:
             return nil
         }
+        // Any site open in a browser can ask this address: only our own page may name a domain which is not known here
+        if let src = params["url"], let host = URLComponents(string: src)?.host?.lowercased(), !Alloha.isOwnDomain(host),
+           headers["origin"] ?? base != base { return Alloha.text(403, "unknown host") }
         do {
             return try await dispatch(path: path, params: params, headers: headers, base: base)
         } catch {
@@ -1219,22 +1290,17 @@ actor Alloha {
             return Alloha.json(200, ["films": Alloha.nameCards(body)])
         }
         if path == "/page" || path == "/tracks" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let page = try await playerPage(src)
             return Alloha.text(page.status, page.fileListJSON, type: "application/json; charset=utf-8")
         }
         if path == "/play.m3u8" || path == "/stream.m3u8" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let want = params["q"].flatMap { $0.isEmpty ? nil : $0 } ?? AllohaSign.qualities.last!
-            do {
-                let body = try await Alloha.withDeadline(8) { try await self.playlist(base, src, want) }
-                return Alloha.text(200, body, type: "application/vnd.apple.mpegurl")
-            } catch let error as AllohaError where error.isDeadline {
-                return Alloha.text(503, "preparing, retry")
-            }
+            return Alloha.text(200, try await playlist(base, src, want), type: "application/vnd.apple.mpegurl")
         }
         if path == "/s" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let rawTarget = params["u"] ?? ""
             guard let target = URLComponents(string: rawTarget),
                   target.scheme?.lowercased() == "https", target.port == nil,
@@ -1245,10 +1311,13 @@ actor Alloha {
             let targetString = targetURL.absoluteString
             let extra = headers["range"].map { ["Range": $0] } ?? [:]
             let want = params["q"] ?? ""
+            try await revive(src, want)
             let up = try await cdnFetch(src, want, targetString, extra: extra, timeout: 45)
             let live = sessions[AllohaSign.episodeKey(src)]
             if let live, up.ok {
-                if let t = params["t"], let value = Double(t), value.isFinite { live.s.pos = value }
+                // The newest segment of those that follow one another is the position the heartbeat reports.
+                if let t = params["t"], let value = Double(t), value.isFinite, let n = params["n"].flatMap({ Int($0) }),
+                   live.s.place.served(n) { live.s.pos = value }
                 if let length = Double(up.headers["content-length"] ?? "") { live.s.bytes += length }
             }
             let type = up.headers["content-type"] ?? ""
@@ -1269,21 +1338,17 @@ actor Alloha {
             return HTTPReply(status: up.status, headers: out, body: up.body)
         }
         if path == "/qualities" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             var labels = AllohaSign.qualities
             if params["real"] == "1" {
                 let info = try await iframeInfo(src)
                 let chosen = AllohaSign.sourceFor(info, src)
                 labels = AllohaSign.qualities.filter { (chosen?.qualities[$0] ?? "").isEmpty == false }
             }
-            var out: [String: String] = [:]
-            for label in labels {
-                out[label + "p"] = base + "/play.m3u8?q=" + label + "&url=" + AllohaSign.encode(src)
-            }
-            return Alloha.json(200, out)
+            return Alloha.text(200, Alloha.qualitiesJSON(labels, base: base, src: src), type: "application/json; charset=utf-8")
         }
         if path == "/audios" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let info = try await iframeInfo(src)
             let list: [[String: Any]] = info.sources.map { [
                 "label": $0.label ?? NSNull(),
@@ -1293,7 +1358,7 @@ actor Alloha {
             return Alloha.json(200, list)
         }
         if path == "/voiceovers" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let info = try await iframeInfo(src)
             let chosen = AllohaSign.sourceFor(info, src)
             let bare = src.replacingOccurrences(of: "&audio=[^&]*", with: "", options: .regularExpression)
@@ -1314,13 +1379,13 @@ actor Alloha {
             return Alloha.json(200, ["voiceovers": voices])
         }
         if path == "/subs" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let info = try await iframeInfo(src)
             let list = info.subtitles.map { ["label": $0.label, "default": $0.isDefault] as [String: Any] }
             return Alloha.json(200, list)
         }
         if path == "/skips" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let info = try await iframeInfo(src)
             func marks(_ list: [AllohaSkipMark]) -> [[String: Int]] {
                 list.map { ["start_ms": $0.start_ms, "end_ms": $0.end_ms] }
@@ -1328,7 +1393,7 @@ actor Alloha {
             return Alloha.json(200, ["intro": marks(info.skips.intro), "credits": marks(info.skips.credits)])
         }
         if path == "/sub.vtt" {
-            guard isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
+            guard Alloha.isAllowedIframe(src), let src else { return Alloha.text(400, "bad url") }
             let info = try await iframeInfo(src)
             let empty = Alloha.text(200, Alloha.emptyVTT, type: "text/vtt; charset=utf-8")
             guard let sub = info.subtitles.first(where: { $0.label == params["label"] }) else { return empty }

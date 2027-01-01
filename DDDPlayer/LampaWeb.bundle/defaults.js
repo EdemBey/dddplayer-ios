@@ -61,4 +61,8 @@
     localStorage.removeItem('navigation_type');
     localStorage.removeItem('is_true_mobile');
   }
+  // The app's own fix: Lampa stretches every svg to its parent, which made the torrent cards of the TorBox plugin as high as the screen
+  var style = document.createElement('style');
+  style.textContent = '.torbox-item__icon svg { width:1em; height:1em; }';
+  document.head.appendChild(style);
 })();

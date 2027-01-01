@@ -1,0 +1,67 @@
+# Builds the unsigned IPAs on each push. A new MARKETING_VERSION on main becomes a release, which the player,
+# SideStore and AltStore read through its apps.json.
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the changes of the version are in its commit
+      - id: libtorrent
+        uses: actions/cache/restore@v6
+        with:
+          path: &paths |
+            Torrent/libtorrent.xcframework
+            Torrent/include
+            build/libtorrent/include
+            build/boost_1_89_0/boost
+            build/Libssl.xcframework
+          key: libtorrent-${{ hashFiles('scripts/build-libtorrent.sh', 'patches/libtorrent-connect.patch') }}
+      - if: steps.libtorrent.outputs.cache-hit != 'true'
+        run: |
+          which cmake ninja || brew install cmake ninja
+          PLATFORMS="ios tvos" bash scripts/build-libtorrent.sh || { tail -40 build/lt-*.log; exit 1; }
+      # Saved before the app builds: a failed app must not cost another build of libtorrent
+      - if: steps.libtorrent.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *paths
+          key: ${{ steps.libtorrent.outputs.cache-primary-key }}
+      - run: bash scripts/build-ipa.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ipa
+          path: build/ipa
+
+  release:
+    needs: ipa
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ipa
+      - run: |
+          version=$(jq -r '.apps[0].versions[0].version' apps.json)
+          if gh release view "v$version" > /dev/null 2>&1; then echo "v$version is released already"; exit 0; fi
+          jq -r '.apps[0].versions[0].localizedDescription' apps.json > notes.txt
+          gh release create "v$version" --target "$GITHUB_SHA" --title "DDD Player $version" --notes-file notes.txt ./*.ipa apps.json
