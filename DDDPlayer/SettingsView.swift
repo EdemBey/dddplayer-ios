@@ -145,6 +145,8 @@ private var trackLanguages: [(String, String)] {
     }
 }
 
+private func seconds(_ value: Double) -> String { String(localized: "\(value.formatted()) s") }
+
 private func speedLabel(_ value: Double) -> String { String(format: "%.2fx", value) }
 
 // MARK: - Playback
@@ -164,7 +166,7 @@ private struct PlaybackSettings: View {
                 ChoiceRow(title: "Resume playback", options: [
                     ("Ask", 0), ("Always resume", 1), ("Always start from beginning", 2),
                 ], value: $resumeMode)
-                ChoiceRow(title: "Seek step", options: seekSteps.map { ($0 < 1000 ? "0.5 s" : "\($0 / 1000) s", $0) }, value: $seekStep)
+                ChoiceRow(title: "Seek step", options: seekSteps.map { (seconds(Double($0) / 1000), $0) }, value: $seekStep)
                 ToggleRow(title: "Preview while seeking", detail: "Shows a film strip of frames around the moment you seek to", value: $seekPreview)
             } header: { Text("Playback") }
             Section {
@@ -228,12 +230,12 @@ private struct InterfaceSettings: View {
                     MultiChoiceList(title: "Control bar buttons", options: hideableButtons, value: $hiddenButtons)
                 } label: {
                     let hidden = Set(hiddenButtons.split(separator: ",").map(String.init))
-                    LabeledContent("Control bar buttons", value: "\(hideableButtons.filter { !hidden.contains($0.1) }.count) of \(hideableButtons.count)")
+                    LabeledContent("Control bar buttons", value: "\(hideableButtons.filter { !hidden.contains($0.1) }.count)/\(hideableButtons.count)")
                 }
                 NavigationLink {
                     MultiChoiceList(title: "Portrait panel buttons", options: portraitButtons, value: $portraitButtonsValue)
                 } label: {
-                    LabeledContent("Portrait panel buttons", value: portraitButtonsValue.isEmpty ? "—" : "\(portraitButtonsValue.split(separator: ",").count) selected")
+                    LabeledContent("Portrait panel buttons", value: portraitButtonsValue.isEmpty ? "—" : "\(portraitButtonsValue.split(separator: ",").count)")
                 }
             } footer: {
                 Text("Buttons next to playback in portrait on a phone; the rest are in the ⚙ menu")
@@ -513,7 +515,7 @@ private struct SegmentSettings: View {
                 Toggle("Skip endings", isOn: $autoSkipEnding)
                 Toggle("Skip recaps", isOn: $autoSkipRecap)
                 Toggle("Skip previews", isOn: $autoSkipPreview)
-                ChoiceRow(title: "Auto-skip delay", options: [0, 1, 2, 3, 5, 10].map { ($0 == 0 ? "0 s" : "\($0) s", $0) }, value: $autoSkipDelay)
+                ChoiceRow(title: "Auto-skip delay", options: [0, 1, 2, 3, 5, 10].map { (seconds(Double($0)), $0) }, value: $autoSkipDelay)
             } footer: {
                 Text("How long a segment plays before auto-skip")
             }
@@ -525,7 +527,7 @@ private struct SegmentSettings: View {
                 ChoiceRow(title: "Preview color", options: colors, value: $previewColor)
             }
             Section {
-                ChoiceRow(title: "Skip button", options: [("Whole segment", 0), ("1 s", 1), ("2 s", 2), ("3 s", 3), ("4 s", 4), ("5 s", 5), ("10 s", 10), ("15 s", 15), ("20 s", 20), ("30 s", 30)], value: $segmentButtonSeconds)
+                ChoiceRow(title: "Skip button", options: [("Whole segment", 0)] + [1, 2, 3, 4, 5, 10, 15, 20, 30].map { (seconds(Double($0)), $0) }, value: $segmentButtonSeconds)
             } footer: {
                 Text("How long the button stays after a segment starts; OK still skips the whole segment")
             }
