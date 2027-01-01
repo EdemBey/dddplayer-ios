@@ -1,22 +1,49 @@
 import SwiftUI
 
+private enum SettingsCategory: String, Hashable {
+    case playback, interface, video, audio, subtitles, segments, controls, application, subtitleStyle
+}
+
 /// The global settings screen.
 struct SettingsView: View {
+    @State private var path: [SettingsCategory] = []
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
-                    NavigationLink { PlaybackSettings() } label: { Label("Playback", systemImage: "play.circle") }
-                    NavigationLink { InterfaceSettings() } label: { Label("Interface", systemImage: "rectangle.on.rectangle") }
-                    NavigationLink { VideoSettings() } label: { Label("Video", systemImage: "film") }
-                    NavigationLink { AudioSettings() } label: { Label("Audio", systemImage: "speaker.wave.2") }
-                    NavigationLink { SubtitleSettingsView() } label: { Label("Subtitles", systemImage: "captions.bubble") }
-                    NavigationLink { SegmentSettings() } label: { Label("Segments", systemImage: "forward.end") }
-                    NavigationLink { ControlSettings() } label: { Label("Controls", systemImage: "remote") }
-                    NavigationLink { AppSettings() } label: { Label("Application", systemImage: "info.circle") }
+                    NavigationLink(value: SettingsCategory.playback) { Label("Playback", systemImage: "play.circle") }
+                    NavigationLink(value: SettingsCategory.interface) { Label("Interface", systemImage: "rectangle.on.rectangle") }
+                    NavigationLink(value: SettingsCategory.video) { Label("Video", systemImage: "film") }
+                    NavigationLink(value: SettingsCategory.audio) { Label("Audio", systemImage: "speaker.wave.2") }
+                    NavigationLink(value: SettingsCategory.subtitles) { Label("Subtitles", systemImage: "captions.bubble") }
+                    NavigationLink(value: SettingsCategory.segments) { Label("Segments", systemImage: "forward.end") }
+                    NavigationLink(value: SettingsCategory.controls) { Label("Controls", systemImage: "remote") }
+                    NavigationLink(value: SettingsCategory.application) { Label("Application", systemImage: "info.circle") }
                 }
             }
             .navigationTitle("Global settings")
+            .navigationDestination(for: SettingsCategory.self) { category in
+                switch category {
+                case .playback: PlaybackSettings()
+                case .interface: InterfaceSettings()
+                case .video: VideoSettings()
+                case .audio: AudioSettings()
+                case .subtitles: SubtitleSettingsView()
+                case .segments: SegmentSettings()
+                case .controls: ControlSettings()
+                case .application: AppSettings()
+                case .subtitleStyle: SubtitleStyleView()
+                }
+            }
+        }
+        .onAppear {
+            #if DEBUG
+            // simctl launch <device> <bundle> -openSettingsPath subtitles,subtitleStyle
+            if let raw = UserDefaults.standard.string(forKey: "openSettingsPath") {
+                path = raw.split(separator: ",").compactMap { SettingsCategory(rawValue: String($0)) }
+            }
+            #endif
         }
     }
 }
@@ -308,7 +335,7 @@ private struct SubtitleSettingsView: View {
                 Text("Subtitles saved for the video and a manual choice take priority")
             }
             Section {
-                NavigationLink("Subtitle style") { SubtitleStyleView() }
+                NavigationLink("Subtitle style", value: SettingsCategory.subtitleStyle)
             } footer: {
                 Text("Font, size, colors, background and outline with preview")
             }

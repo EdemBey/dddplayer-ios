@@ -307,6 +307,10 @@ struct HomeView: View {
     // MARK: - Actions
 
     private func refresh() {
+        #if DEBUG
+        // simctl launch <device> io.github.edembey.dddplayer -openSettings 1
+        if UserDefaults.standard.bool(forKey: "openSettings") { showingSettings = true }
+        #endif
         savedPlaylists = SavedPlaylists.list
         smbServers = SmbServers.list
         extraHistory = HomeHistory.extra
