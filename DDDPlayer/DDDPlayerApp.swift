@@ -18,7 +18,7 @@ struct DDDPlayerApp: App {
                 .onOpenURL { player.open(url: $0) }
                 #if DEBUG
                 // simctl launch <device> io.github.edembey.dddplayer -open <link>
-                .task { if let link = UserDefaults.standard.string(forKey: "open") { player.open(link: link) } }
+                .task { if let link = UserDefaults.standard.string(forKey: "open"), let url = URL(string: link) { url.scheme == "ddd" ? player.open(url: url) : player.open(link: link) } }
                 #endif
         }
         .onChange(of: scenePhase) { previous, phase in

@@ -115,7 +115,7 @@ struct PlayerGestureHints: View {
             if gestures.tapSeconds != 0 {
                 HStack {
                     if gestures.tapSeconds > 0 { Spacer() }
-                    Label("\(abs(gestures.tapSeconds)) s", systemImage: gestures.tapSeconds > 0 ? "forward.fill" : "backward.fill")
+                    Label("\(abs(gestures.tapSeconds).formatted()) s", systemImage: gestures.tapSeconds > 0 ? "forward.fill" : "backward.fill")
                         .font(.title3.bold().monospacedDigit())
                         .padding(.horizontal, 18).padding(.vertical, 12)
                         .playerGlass(cornerRadius: 24)

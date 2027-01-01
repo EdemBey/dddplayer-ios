@@ -75,7 +75,12 @@ struct HomeView: View {
         .alert(errorMessage ?? "", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) { Button("OK", role: .cancel) { errorMessage = nil } }
+        #if os(tvOS)
+        // A sheet is too narrow for the names of the settings
+        .fullScreenCover(isPresented: $showingSettings) { SettingsView().background(.regularMaterial) }
+        #else
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        #endif
         .sheet(isPresented: $playlistEditorShown) {
             PlaylistEditor(playlist: editingPlaylist) { savedPlaylists = SavedPlaylists.list }
         }

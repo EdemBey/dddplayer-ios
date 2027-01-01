@@ -33,6 +33,8 @@ struct PlayerView: View {
     @State private var hold = PlayerLogic.HoldCounter()
     /// The time of the first press of Back, while the second one is awaited.
     @State private var exitAsked: Date?
+    /// Paused by OK with the setting that keeps the controls hidden.
+    @State private var pausedQuietly = false
     @FocusState private var focus: PlayerFocus?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -126,6 +128,11 @@ struct PlayerView: View {
         .statusBarHidden(!showsControls)
         #else
         .onPlayPauseCommand { togglePlayPause() }
+        // While a video plays, the system gives this key to the engine (Now Playing), not to the view
+        .onChange(of: engine.state) { before, now in
+            if before == .playing, now == .paused, !pausedQuietly, player.resumeQuestion == nil, !isOverlaid { revealControls() }
+            if now == .playing || now == .paused { pausedQuietly = false }
+        }
         .onExitCommand { goBack() }
         #endif
     }
@@ -220,7 +227,7 @@ struct PlayerView: View {
     #if os(tvOS)
     private func pressOK() {
         switch Settings.int(.okAction) {
-        case 0: engine.togglePlayPause()
+        case 0: pausedQuietly = true; engine.togglePlayPause()
         case 1: togglePlayPause()
         default: revealControls()
         }
