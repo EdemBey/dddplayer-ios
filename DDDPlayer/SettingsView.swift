@@ -18,7 +18,7 @@ struct SettingsView: View {
                     NavigationLink(value: SettingsCategory.audio) { Label("Audio", systemImage: "speaker.wave.2") }
                     NavigationLink(value: SettingsCategory.subtitles) { Label("Subtitles", systemImage: "captions.bubble") }
                     NavigationLink(value: SettingsCategory.segments) { Label("Segments", systemImage: "forward.end") }
-                    NavigationLink(value: SettingsCategory.controls) { Label("Controls", systemImage: "remote") }
+                    NavigationLink(value: SettingsCategory.controls) { Label("Controls", systemImage: "av.remote") }
                     NavigationLink(value: SettingsCategory.application) { Label("Application", systemImage: "info.circle") }
                 }
             }
@@ -165,7 +165,7 @@ private struct PlaybackSettings: View {
             } header: { Text("Playback") }
             Section {
                 Picker("Default speed", selection: $defaultSpeed) {
-                    ForEach(playbackSpeeds, id: \.self) { speed in Text(speedLabel(speed)).tag(speed) }
+                    ForEach(speedOptions, id: \.self) { speed in Text(speedLabel(speed)).tag(speed) }
                 }
                 customSpeedRow
             } footer: {
@@ -173,6 +173,14 @@ private struct PlaybackSettings: View {
             }
         }
         .navigationTitle("Playback")
+    }
+
+    private var speedOptions: [Double] {
+        var options = playbackSpeeds
+        for extra in [customSpeed, defaultSpeed] where !options.contains(where: { abs($0 - extra) < 0.001 }) {
+            options.append(extra)
+        }
+        return options
     }
 
     @ViewBuilder private var customSpeedRow: some View {
@@ -380,7 +388,7 @@ private struct SubtitleStyleView: View {
     ]
     private let edges = ["None", "Outline", "Drop shadow", "Raised", "Depressed"]
     private let edgeColors: [(String, Int)] = [("Black", 0xFF000000), ("Dark gray", 0xFF424242), ("White", 0xFFFFFFFF)]
-    private let bottoms = [0, 2, 5, 8, 10, 15, 20, 25]
+    private let bottoms = [0, 2, 5, 6, 8, 10, 15, 20, 25]
 
     var body: some View {
         Form {
