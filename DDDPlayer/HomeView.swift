@@ -298,13 +298,9 @@ struct HomeView: View {
                     historyExpanded.toggle()
                 }
             }
+            Button("Clear all history", systemImage: "trash", role: .destructive) { confirmClearHistory = true }
         } header: {
-            HStack {
-                Text("Continue watching")
-                Spacer()
-                Button("Clear all", role: .destructive) { confirmClearHistory = true }
-                    .font(.caption)
-            }
+            Text("Continue watching")
         }
     }
 

@@ -97,7 +97,8 @@ enum SmbBrowser {
     }
 
     /// Contents of a folder without "." and "..".
-    static func list(_ address: SmbAddress, server: SmbServer? = SmbServers.matching(address)) async throws -> [SmbEntry] {
+    static func list(_ address: SmbAddress, server: SmbServer? = nil) async throws -> [SmbEntry] {
+        let server = server ?? SmbServers.matching(address)
         let client = if let port = address.port {
             SMBClient(host: address.host, port: port)
         } else {
@@ -135,8 +136,8 @@ enum SmbBrowser {
 enum SMBFiles {
     /// Call from Player before `engine.load`:
     /// `try await engine.load(source: SMBFiles.source(for: address), startPosition: position, options: options)`.
-    static func source(for address: SmbAddress, server: SmbServer? = SmbServers.matching(address)) async throws -> MediaSource {
-        let saved = server
+    static func source(for address: SmbAddress, server: SmbServer? = nil) async throws -> MediaSource {
+        let saved = server ?? SmbServers.matching(address)
         let user = saved?.user ?? ""
         let password = saved.map { SmbServers.password(for: $0.id) } ?? ""
         let domain = saved?.domain ?? ""

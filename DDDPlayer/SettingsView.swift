@@ -189,7 +189,7 @@ private struct InterfaceSettings: View {
                     MultiChoiceList(title: "Control bar buttons", options: hideableButtons, value: $hiddenButtons)
                 } label: {
                     let hidden = Set(hiddenButtons.split(separator: ",").map(String.init))
-                    LabeledContent("Control bar buttons", value: "\(hideableButtons.count { !hidden.contains($0.1) }) of \(hideableButtons.count)")
+                    LabeledContent("Control bar buttons", value: "\(hideableButtons.filter { !hidden.contains($0.1) }.count) of \(hideableButtons.count)")
                 }
                 NavigationLink {
                     MultiChoiceList(title: "Portrait panel buttons", options: portraitButtons, value: $portraitButtonsValue)
