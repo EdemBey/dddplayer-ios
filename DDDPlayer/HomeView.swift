@@ -96,7 +96,6 @@ struct HomeView: View {
         }
         .onChange(of: showingSettings) { _, shown in if !shown { refresh() } }
         .onAppear { refresh() }
-        .task { await searchDlnaIfNeeded() }
     }
 
     private var menu: some View {
@@ -239,11 +238,11 @@ struct HomeView: View {
                 ProgressView()
                 Text("Searching for media servers…").foregroundStyle(.secondary)
             }
-        } else if dlnaServers.isEmpty {
+        } else if dlnaSearched, dlnaServers.isEmpty {
             Text("No media servers found").foregroundStyle(.secondary)
         }
         Button(dlnaSearched ? "Search again" : "Search for media servers", systemImage: "magnifyingglass") {
-            Task { await searchDlnaIfNeeded(force: true) }
+            Task { await searchDlna() }
         }
         Button("Add server by address", systemImage: "plus") {
             dlnaAddress = ""
@@ -396,8 +395,8 @@ struct HomeView: View {
     }
     #endif
 
-    private func searchDlnaIfNeeded(force: Bool = false) async {
-        if dlnaSearching || (dlnaSearched && !force) { return }
+    private func searchDlna() async {
+        if dlnaSearching { return }
         dlnaSearching = true
         await Task.yield()
         let found = await DlnaClient.discover()
@@ -598,7 +597,7 @@ private struct SmbServerEditor: View {
                         guard SmbLogic.parseAddress(address) != nil else { invalid = true; return }
                         let id = server?.id ?? UUID().uuidString
                         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let saved = SmbServer(id: id, name: trimmedName, address: address.trimmingCharacters(in: .whitespacesAndNewlines), user: user.trimmingCharacters(in: .whitespacesAndNewlines), domain: domain.trimmingCharacters(in: .whitespacesAndNewlines))
+                        let saved = SmbServer(id: id, name: trimmedName.isEmpty ? address : trimmedName, address: address.trimmingCharacters(in: .whitespacesAndNewlines), user: user.trimmingCharacters(in: .whitespacesAndNewlines), domain: domain.trimmingCharacters(in: .whitespacesAndNewlines))
                         SmbServers.put(saved, password: password)
                         onChange()
                         dismiss()

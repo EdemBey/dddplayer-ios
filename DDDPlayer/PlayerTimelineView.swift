@@ -27,9 +27,9 @@ struct PlayerTimelineView: View {
                 let width = proxy.size.width
                 let done = fraction(position)
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25))
-                    Capsule().fill(.white.opacity(0.4)).frame(width: width * fraction(clock.bufferedPosition))
-                    Capsule().fill(.white).frame(width: width * done)
+                    Capsule().fill(.white.opacity(0.25)).frame(height: 6)
+                    Capsule().fill(.white.opacity(0.4)).frame(width: width * fraction(clock.bufferedPosition), height: 6)
+                    Capsule().fill(.white).frame(width: width * done, height: 6)
                     if showsSegments {
                         ForEach(Array(player.segments.enumerated()), id: \.offset) { _, segment in
                             Rectangle().fill(Self.color(of: segment.kind))

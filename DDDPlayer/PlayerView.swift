@@ -79,7 +79,7 @@ struct PlayerView: View {
         #if os(tvOS)
         // A sheet is too narrow for the names of files and tracks
         .fullScreenCover(item: $menu) { menuView($0).background(.regularMaterial) }
-        .fullScreenCover(item: $sheet) { sheetView($0) }
+        .fullScreenCover(item: $sheet) { sheetView($0).background(.regularMaterial) }
         #else
         .sheet(item: $menu) { menuView($0) }
         .sheet(item: $sheet) { sheetView($0) }

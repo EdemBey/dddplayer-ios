@@ -7,6 +7,7 @@ private enum SettingsCategory: String, Hashable {
 /// The global settings screen.
 struct SettingsView: View {
     @State private var path: [SettingsCategory] = []
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -23,6 +24,9 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Global settings")
+            #if os(iOS)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            #endif
             .navigationDestination(for: SettingsCategory.self) { category in
                 switch category {
                 case .playback: PlaybackSettings()
@@ -58,22 +62,22 @@ extension Settings {
 // MARK: - Shared rows
 
 private struct ChoiceRow<Value: Hashable>: View {
-    let title: String
+    let title: LocalizedStringKey
     let options: [(String, Value)]
     @Binding var value: Value
 
     var body: some View {
         Picker(title, selection: $value) {
             ForEach(options.indices, id: \.self) { index in
-                Text(options[index].0).tag(options[index].1)
+                Text(LocalizedStringKey(options[index].0)).tag(options[index].1)
             }
         }
     }
 }
 
 private struct ToggleRow: View {
-    let title: String
-    var detail: String?
+    let title: LocalizedStringKey
+    var detail: LocalizedStringKey?
     @Binding var value: Bool
 
     var body: some View {
@@ -88,7 +92,7 @@ private struct ToggleRow: View {
 
 /// Comma-separated list of keys selected from a list.
 private struct MultiChoiceList: View {
-    let title: String
+    let title: LocalizedStringKey
     let options: [(String, String)]
     @Binding var value: String
     @Environment(\.dismiss) private var dismiss
@@ -106,7 +110,7 @@ private struct MultiChoiceList: View {
                     value = options.map(\.1).filter(keys.contains).joined(separator: ",")
                 } label: {
                     HStack {
-                        Text(label).foregroundStyle(.primary)
+                        Text(LocalizedStringKey(label)).foregroundStyle(.primary)
                         Spacer()
                         if selected.contains(key) { Image(systemName: "checkmark").foregroundStyle(.tint) }
                     }
