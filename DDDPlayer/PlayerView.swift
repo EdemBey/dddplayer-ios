@@ -1,24 +1,44 @@
 import AetherEngine
+import Combine
 import SwiftUI
 import Torrent
 
-private enum Focus { case picture, play, timeline }
+enum PlayerFocus { case picture, skip, resume, timeline, play }
+
+/// What the screen shows besides the menu: they have their own navigation and must not sit inside the menu's.
+private enum PlayerSheet: Identifiable {
+    case settings, subtitleSearch
+    var id: Self { self }
+}
+
+private struct ControlsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
 
 struct PlayerView: View {
     @ObservedObject var player: Player
     @ObservedObject var engine: AetherEngine
     @State private var showsControls = true
-    @State private var showsSettings = false
+    /// The info panel alone, for a few seconds.
+    @State private var showsInfo = false
+    @State private var infoStamp = 0
+    @State private var menu: PlayerMenuPage?
+    @State private var sheet: PlayerSheet?
+    @State private var picture = PictureSettings()
     /// Changes with every action, restarts the timer that hides the controls.
     @State private var activity = 0
-    @FocusState private var focus: Focus?
-
-    #if os(tvOS)
-    private static let controlsHeight: CGFloat = 220
-    private static let buttonSpacing: CGFloat = 32
-    #else
-    private static let controlsHeight: CGFloat = 150
-    private static let buttonSpacing: CGFloat = 12
+    @State private var isDimmed = false
+    @State private var controlsHeight: CGFloat = 0
+    @State private var hold = PlayerLogic.HoldCounter()
+    /// The time of the first press of Back, while the second one is awaited.
+    @State private var exitAsked: Date?
+    @FocusState private var focus: PlayerFocus?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #if os(iOS)
+    @StateObject private var pip = PlayerPiP()
+    @StateObject private var gestures = PlayerGestures()
     #endif
 
     private var isBusy: Bool {
@@ -28,40 +48,115 @@ struct PlayerView: View {
         }
     }
 
+    /// iPhone in portrait.
+    private var isPortrait: Bool { horizontalSizeClass == .compact && verticalSizeClass == .regular }
+    private var isOverlaid: Bool { menu != nil || sheet != nil || player.resumeQuestion != nil }
+
     var body: some View {
         ZStack {
             Group {
                 Color.black
-                AetherPlayerSurface(engine: engine)
-                SubtitleOverlay(engine: engine, clock: engine.clock, bottomInset: showsControls ? Self.controlsHeight : 0)
+                surface
+                SubtitleOverlay(engine: engine, clock: engine.clock, delay: player.subtitleDelay,
+                                bottomInset: showsControls ? controlsHeight + 8 : 0)
+                Color.black.opacity(isDimmed ? Double(Settings.int(.pauseDim)) / 100 : 0).allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.6), value: isDimmed)
                 touchLayer
             }
             .ignoresSafeArea()
+            standaloneClock
+            #if os(iOS)
+            PlayerGestureHints(gestures: gestures)
+            #endif
             if player.failure == nil, isBusy || showsControls { status }
-            if showsControls, player.failure == nil { controls }
+            if player.failure == nil { overlay }
+            if let position = player.resumeQuestion, player.failure == nil { resumeDialog(position) }
             if let failure = player.failure { failureView(failure) }
+            if exitAsked != nil { toast(Text("Press Back again to exit")) }
         }
-        .onAppear { focus = .play }
+        .onAppear { focus = .play; start() }
+        .onDisappear { stop() }
         #if os(tvOS)
         // A sheet is too narrow for the names of files and tracks
-        .fullScreenCover(isPresented: $showsSettings) { PlaybackSettings(player: player, engine: engine).background(.regularMaterial) }
+        .fullScreenCover(item: $menu) { menuView($0).background(.regularMaterial) }
+        .fullScreenCover(item: $sheet) { sheetView($0) }
         #else
-        .sheet(isPresented: $showsSettings) { PlaybackSettings(player: player, engine: engine) }
+        .sheet(item: $menu) { menuView($0) }
+        .sheet(item: $sheet) { sheetView($0) }
         #endif
         .onChange(of: focus) { activity += 1 }
-        .task(id: "\(activity) \(engine.state == .playing) \(showsSettings) \(player.seekTarget == nil)") {
+        .onChange(of: player.session?.file) { if Settings.bool(.showInfoOnChange) { showInfo() } }
+        .onChange(of: player.skippable) { _, segment in
+            #if os(tvOS)
+            // The button takes the remote, so OK skips
+            if segment != nil, !showsControls, !isOverlaid { focus = .skip } else if segment == nil, focus == .skip { focus = .picture }
+            #endif
+        }
+        .onChange(of: player.resumeQuestion) { _, question in
+            #if os(tvOS)
+            if question != nil { focus = .resume } else { focus = showsControls ? .play : .picture }
+            #endif
+        }
+        .task(id: "\(activity) \(engine.state == .playing) \(isOverlaid) \(player.seekTarget == nil)") {
             // Hidden under a finger, the timeline would never learn that the drag has ended
-            guard engine.state == .playing, !showsSettings, player.seekTarget == nil, !UIAccessibility.isVoiceOverRunning else { return }
+            guard engine.state == .playing, !isOverlaid, player.seekTarget == nil, !UIAccessibility.isVoiceOverRunning else { return }
             try? await Task.sleep(for: .seconds(4))
             if !Task.isCancelled { hideControls() }
         }
+        .task(id: infoStamp) {
+            guard showsInfo else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { withAnimation { showsInfo = false } }
+        }
+        // Dimmed only when the user paused, after five quiet seconds
+        .task(id: "\(engine.state == .paused) \(activity) \(showsControls)") {
+            isDimmed = false
+            guard engine.state == .paused, Settings.int(.pauseDim) > 0, !showsControls else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { isDimmed = true }
+        }
+        .task(id: exitAsked) {
+            guard exitAsked != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { exitAsked = nil }
+        }
+        .onChange(of: picture.gravity) { _, gravity in engine.videoGravity = gravity }
         #if os(iOS)
         .persistentSystemOverlays(showsControls ? .automatic : .hidden)
         .statusBarHidden(!showsControls)
         #else
         .onPlayPauseCommand { togglePlayPause() }
-        .onExitCommand { if showsControls, engine.state == .playing { hideControls() } else { player.close() } }
+        .onExitCommand { goBack() }
         #endif
+    }
+
+    private func start() {
+        engine.videoGravity = picture.gravity
+        #if os(iOS)
+        pip.attach(engine)
+        #endif
+    }
+
+    private func stop() {
+        #if os(iOS)
+        gestures.restoreBrightness()
+        pip.release()
+        #endif
+    }
+
+    // MARK: - Picture
+
+    private var surface: some View {
+        Group {
+            if let ratio = picture.aspect.ratio {
+                AetherPlayerSurface(engine: engine).aspectRatio(ratio, contentMode: picture.resize == .crop ? .fill : .fit)
+            } else {
+                AetherPlayerSurface(engine: engine)
+            }
+        }
+        .scaleEffect(picture.resize == .scale ? Double(picture.zoom) / 100 : 1)
+        .clipped()
+        .ignoresSafeArea()
     }
 
     // MARK: - Input
@@ -71,28 +166,29 @@ struct PlayerView: View {
         // Takes the remote while the controls are hidden
         Color.clear
             .contentShape(Rectangle())
-            .focusable(!showsControls && player.failure == nil)
+            .focusable(!showsControls && player.failure == nil && !isOverlaid)
             .focused($focus, equals: .picture)
-            .onTapGesture { togglePlayPause() }
-            .onMoveCommand { direction in
-                switch direction {
-                case .left: player.seek(by: -10)
-                case .right: player.seek(by: 10)
-                default: return revealControls()
-                }
-                // The next presses go on seeking
-                revealControls(focus: .timeline)
-            }
+            .onTapGesture(perform: pressOK)
+            .onMoveCommand(perform: remote)
         #else
-        Color.clear
-            .contentShape(Rectangle())
-            .onTapGesture { showsControls ? hideControls() : revealControls() }
-            .accessibilityLabel(Text("Player controls"))
-            .accessibilityAddTraits(.isButton)
+        GeometryReader { proxy in
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(SpatialTapGesture(count: 2).onEnded { doubleTap(at: $0.location.x, width: proxy.size.width) }
+                    .exclusively(before: SpatialTapGesture().onEnded { _ in showsControls ? hideControls() : revealControls() }))
+                .simultaneousGesture(DragGesture(minimumDistance: 30)
+                    .onChanged { drag($0, in: proxy.size) }
+                    .onEnded { endDrag($0, in: proxy.size) })
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { pinch($0) }
+                    .onEnded { _ in gestures.isPinching = false })
+        }
+        .accessibilityLabel(Text("Player controls"))
+        .accessibilityAddTraits(.isButton)
         #endif
     }
 
-    private func revealControls(focus target: Focus = .play) {
+    private func revealControls(focus target: PlayerFocus = .play) {
         activity += 1
         withAnimation(.easeOut(duration: 0.15)) { showsControls = true }
         focus = target
@@ -100,7 +196,12 @@ struct PlayerView: View {
 
     private func hideControls() {
         withAnimation(.easeIn(duration: 0.2)) { showsControls = false }
-        focus = .picture
+        focus = player.skippable == nil ? .picture : .skip
+    }
+
+    private func showInfo() {
+        withAnimation(.easeOut(duration: 0.15)) { showsInfo = true }
+        infoStamp += 1
     }
 
     private func togglePlayPause() {
@@ -108,12 +209,177 @@ struct PlayerView: View {
         revealControls()
     }
 
-    private func act(_ action: () -> Void) {
-        activity += 1
-        action()
+    /// The first press of Back hides the controls, then asks again before leaving (`.confirmExit`).
+    private func goBack() {
+        if showsControls { hideControls() }
+        else if Settings.bool(.confirmExit), exitAsked == nil { exitAsked = Date() }
+        else { player.close() }
     }
 
+    #if os(tvOS)
+    private func pressOK() {
+        switch Settings.int(.okAction) {
+        case 0: engine.togglePlayPause()
+        case 1: togglePlayPause()
+        default: revealControls()
+        }
+    }
+
+    private func remote(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .left, .right:
+            let step = PlayerLogic.seekStep(duration: engine.duration, holdRepeat: hold.press(), press: Settings.int(.seekStep))
+            player.seek(by: direction == .left ? -step : step)
+            // The next presses go on seeking
+            revealControls(focus: .timeline)
+        case .up:
+            switch Settings.int(.upAction) {
+            case 0: break
+            case 1, 2: menu = .main
+            default: showInfo()
+            }
+        case .down: revealControls()
+        @unknown default: break
+        }
+    }
+    #else
+    private func doubleTap(at x: CGFloat, width: CGFloat) {
+        let forward = x > width / 2
+        gestures.tapped(forward: forward)
+        player.seek(by: forward ? 15 : -15)
+    }
+
+    private func drag(_ value: DragGesture.Value, in size: CGSize) {
+        guard !gestures.isPinching else { return }
+        let horizontal = gestures.swipe(value, in: size, volumeAndBrightness: Settings.bool(.volumeBrightness), engine: engine)
+        guard let dx = horizontal else { return }
+        switch Settings.int(.swipeAction) {
+        case 1:
+            guard engine.duration > 0 else { return }
+            let from = gestures.seekFrom ?? engine.clock.currentTime
+            gestures.seekFrom = from
+            // A swipe over the screen is 300 s
+            let target = min(max(0, from + dx / size.width * 300), engine.duration)
+            player.preview(target)
+            gestures.hint = "\(target >= from ? "+" : "−")\(PlayerTimelineView.format(abs(target - from))) → \(PlayerTimelineView.format(target))"
+        case 2, 3:
+            gestures.hint = swipeTarget(dx).map { target in
+                if case .episode(let episode) = target { episode.title } else { String(localized: "Exit") }
+            }
+        default: break
+        }
+    }
+
+    private func endDrag(_ value: DragGesture.Value, in size: CGSize) {
+        defer { gestures.endSwipe() }
+        guard gestures.mode == .horizontal else { return }
+        let dx = value.translation.width
+        switch Settings.int(.swipeAction) {
+        case 1:
+            if let from = gestures.seekFrom { player.seek(to: min(max(0, from + dx / size.width * 300), engine.duration)) }
+            activity += 1
+        case 2, 3:
+            guard abs(dx) > size.width / 2, let target = swipeTarget(dx) else { return }
+            if case .episode(let episode) = target { player.play(episode) } else { player.close() }
+        default: break
+        }
+    }
+
+    private enum SwipeTarget { case episode(Player.Episode), exit }
+
+    /// Where a long horizontal swipe leads. Left is the next video, right is the previous one (`.swipeAction` 2) or always leaving (3).
+    private func swipeTarget(_ dx: CGFloat) -> SwipeTarget? {
+        guard dx != 0 else { return nil }
+        if dx < 0 { return player.neighbour(1).map { .episode($0) } ?? .exit }
+        if Settings.int(.swipeAction) == 3 { return .exit }
+        return player.neighbour(-1).map { .episode($0) } ?? .exit
+    }
+
+    private func pinch(_ value: MagnifyGesture.Value) {
+        if !gestures.isPinching {
+            gestures.isPinching = true
+            gestures.pinchFrom = picture.resize == .scale ? Double(picture.zoom) : 100
+        }
+        picture.setZoom(Int((gestures.pinchFrom * value.magnification).rounded()))
+    }
+
+    private func rotate() {
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        // shortcut: one turn to the other side, not a lock of the orientation: that takes the app delegate
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: scene.interfaceOrientation.isPortrait ? .landscape : .portrait))
+    }
+    #endif
+
     // MARK: - Parts
+
+    private func menuView(_ page: PlayerMenuPage) -> some View {
+        #if os(iOS)
+        let pipIsPossible = pip.isPossible
+        #else
+        let pipIsPossible = false
+        #endif
+        return PlayerMenuView(
+            first: page, player: player, engine: engine, picture: $picture, pipIsPossible: pipIsPossible,
+            close: { menu = nil },
+            onPictureInPicture: startPictureInPicture, onRotate: rotateScreen,
+            onFindSubtitles: { present(.subtitleSearch) }, onGlobalSettings: { present(.settings) })
+    }
+
+    @ViewBuilder private func sheetView(_ sheet: PlayerSheet) -> some View {
+        switch sheet {
+        case .settings: SettingsView()
+        case .subtitleSearch: SubtitleSearchView(player: player)
+        }
+    }
+
+    /// A second sheet cannot open while the first is still going away.
+    private func present(_ next: PlayerSheet) {
+        menu = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            sheet = next
+        }
+    }
+
+    private func startPictureInPicture() {
+        #if os(iOS)
+        pip.start()
+        #endif
+    }
+
+    private func rotateScreen() {
+        #if os(iOS)
+        rotate()
+        #endif
+    }
+
+    @ViewBuilder private var standaloneClock: some View {
+        let transparency = Settings.int(.clockTransparency)
+        if transparency >= 0, !showsControls, !showsInfo {
+            VStack {
+                HStack {
+                    Spacer()
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(context.date, format: .dateTime.hour().minute()).font(.title3.bold().monospacedDigit())
+                    }
+                    .foregroundStyle(.white)
+                    .shadow(radius: 3)
+                    .opacity(Double(100 - transparency) / 100)
+                }
+                Spacer()
+            }
+            .padding(edgePadding)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var edgePadding: CGFloat {
+        #if os(tvOS)
+        24
+        #else
+        16
+        #endif
+    }
 
     private var status: some View {
         VStack(spacing: 12) {
@@ -129,51 +395,101 @@ struct PlayerView: View {
         .foregroundStyle(.white)
         .shadow(radius: 4)
         .allowsHitTesting(false)
-        .offset(y: showsControls ? -90 : 0)
+        .offset(y: showsControls ? -controlsHeight / 3 : 0)
     }
 
-    private var controls: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 20) {
-                #if os(iOS)
-                Button { player.close() } label: { Label("Close", systemImage: "xmark") }
-                #endif
-                Text(player.session?.title ?? "").font(.headline).lineLimit(1)
-                Spacer()
+    /// The info panel at the top, the "Skip" button and the controls at the bottom.
+    private var overlay: some View {
+        VStack(spacing: 12) {
+            if showsControls || showsInfo {
+                PlayerInfoPanelView(player: player, engine: engine, clock: engine.clock, isCompact: isPortrait, onClose: closeButton)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
-            Spacer()
-            Timeline(player: player, clock: engine.clock, duration: engine.duration, focus: $focus, onUse: { activity += 1 }, onPress: togglePlayPause)
-            HStack(spacing: Self.buttonSpacing) {
-                if let previous = player.neighbour(-1) {
-                    Button { act { player.play(previous) } } label: { Label("Previous episode", systemImage: "backward.end.fill") }
-                }
-                Button { act { player.seek(by: -10) } } label: { Label("Back 10 seconds", systemImage: "gobackward.10") }
-                Button { togglePlayPause() } label: {
-                    if engine.state == .playing { Label("Pause", systemImage: "pause.fill") } else { Label("Play", systemImage: "play.fill") }
-                }
-                .focused($focus, equals: .play)
-                Button { act { player.seek(by: 10) } } label: { Label("Forward 10 seconds", systemImage: "goforward.10") }
-                if let next = player.neighbour(1) {
-                    Button { act { player.play(next) } } label: { Label("Next episode", systemImage: "forward.end.fill") }
-                }
-                Button { showsSettings = true } label: { Label("Tracks and settings", systemImage: "captions.bubble") }
+            Spacer(minLength: 0)
+            if let segment = player.skippable, !isOverlaid { skipButton(segment).frame(maxWidth: .infinity, alignment: .trailing) }
+            if showsControls {
+                PlayerControlsView(
+                    player: player, engine: engine, focus: $focus, isPortrait: isPortrait, pipIsPossible: pipIsPossible,
+                    open: { menu = $0 }, togglePlayPause: togglePlayPause, onUse: { activity += 1 },
+                    onRotate: rotateScreen, onPictureInPicture: startPictureInPicture)
+                    .background(GeometryReader { Color.clear.preference(key: ControlsHeightKey.self, value: $0.size.height) })
+                    .onPreferenceChange(ControlsHeightKey.self) { controlsHeight = $0 }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .font(.title2)
         }
-        .labelStyle(.iconOnly)
+        .padding(.horizontal, edgePadding)
+        .padding(.vertical, 8)
+    }
+
+    private var pipIsPossible: Bool {
         #if os(iOS)
-        .buttonStyle(TouchButtonStyle())
+        pip.isPossible
+        #else
+        false
         #endif
+    }
+
+    private var closeButton: (() -> Void)? {
+        #if os(iOS)
+        { player.close() }
+        #else
+        nil
+        #endif
+    }
+
+    private func skipButton(_ segment: Player.Segment) -> some View {
+        Button { player.skip(segment) } label: {
+            Label {
+                switch segment.kind {
+                case .op: Text("Skip opening")
+                case .ed: Text("Skip ending")
+                case .recap: Text("Skip recap")
+                case .preview: Text("Skip preview")
+                }
+            } icon: { Image(systemName: "forward.end.fill") }
+                .font(.headline)
+                .padding(.horizontal, 6)
+        }
+        .buttonStyle(PlayerButtonStyle())
         .foregroundStyle(.white)
-        #if os(iOS)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .playerGlass(cornerRadius: 24)
+        .focused($focus, equals: .skip)
+        #if os(tvOS)
+        .onMoveCommand { direction in if direction == .left || direction == .right { remote(direction) } }
         #endif
-        .background {
-            LinearGradient(colors: [.black.opacity(0.7), .clear, .clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+    }
+
+    private func resumeDialog(_ position: Double) -> some View {
+        ZStack {
+            Color.black.opacity(0.5).ignoresSafeArea()
+            VStack(spacing: 20) {
+                Text("Resume playback?").font(.title3.bold())
+                Text("You stopped at \(PlayerTimelineView.format(position)) of \(PlayerTimelineView.format(engine.duration))")
+                    .multilineTextAlignment(.center)
+                HStack(spacing: 16) {
+                    Button("Resume") { player.answerResume(true) }.focused($focus, equals: .resume)
+                    Button("Start over") { player.answerResume(false) }
+                }
+                .buttonStyle(.bordered)
+            }
+            .foregroundStyle(.white)
+            .padding(28)
+            .frame(maxWidth: 460)
+            .playerGlass(cornerRadius: 28)
+            .padding()
         }
+    }
+
+    private func toast(_ text: Text) -> some View {
+        VStack {
+            Spacer()
+            text.font(.callout).foregroundStyle(.white)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.black.opacity(0.75), in: Capsule())
+                .padding(.bottom, 80)
+        }
+        .allowsHitTesting(false)
         .transition(.opacity)
     }
 
@@ -191,155 +507,5 @@ struct PlayerView: View {
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black.opacity(0.8), ignoresSafeAreaEdges: .all)
-    }
-}
-
-#if os(iOS)
-/// An icon alone is smaller than a finger.
-private struct TouchButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.5 : 1)
-    }
-}
-#endif
-
-/// Position, buffered part and time. Its own view: the clock ticks ten times a second.
-private struct Timeline: View {
-    @ObservedObject var player: Player
-    @ObservedObject var clock: PlaybackClock
-    let duration: Double
-    let focus: FocusState<Focus?>.Binding
-    let onUse: () -> Void
-    let onPress: () -> Void
-
-    private var position: Double { player.seekTarget ?? clock.currentTime }
-
-    var body: some View {
-        HStack(spacing: 16) {
-            Text(Self.format(position))
-            GeometryReader { proxy in
-                let width = proxy.size.width
-                let done = duration > 0 ? min(1, max(0, position / duration)) : 0
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25))
-                    Capsule().fill(.white.opacity(0.4))
-                        .frame(width: duration > 0 ? width * min(1, max(0, clock.bufferedPosition / duration)) : 0)
-                    Capsule().fill(.red).frame(width: width * done)
-                    Circle().fill(focus.wrappedValue == .timeline ? .white : .red).frame(width: 18, height: 18).offset(x: width * done - 9)
-                }
-                .frame(height: 6)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                #if os(iOS)
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { onUse(); player.preview(duration * min(1, max(0, $0.location.x / width))) }
-                    .onEnded { player.seek(to: duration * min(1, max(0, $0.location.x / width))) })
-                #endif
-            }
-            .frame(height: 32)
-            Text(Self.format(duration))
-        }
-        .font(.callout.monospacedDigit())
-        #if os(tvOS)
-        .focusable()
-        .focused(focus, equals: .timeline)
-        .onTapGesture(perform: onPress)
-        .onMoveCommand { direction in
-            onUse()
-            if direction == .left { player.seek(by: -10) }
-            if direction == .right { player.seek(by: 10) }
-        }
-        #endif
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Position"))
-        .accessibilityValue(Text(Self.format(position)))
-        .accessibilityAdjustableAction { player.seek(by: $0 == .increment ? 10 : -10) }
-    }
-
-    static func format(_ seconds: Double) -> String {
-        Duration.seconds(seconds.isFinite ? max(0, seconds) : 0)
-            .formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
-    }
-}
-
-/// Audio, subtitles, speed, picture size and the episodes of a torrent.
-private struct PlaybackSettings: View {
-    @ObservedObject var player: Player
-    @ObservedObject var engine: AetherEngine
-    @Environment(\.dismiss) private var dismiss
-    @State private var fills = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let episodes = player.session?.episodes, episodes.count > 1 {
-                    Section("Episodes") {
-                        ForEach(episodes) { episode in
-                            row(episode.title, isOn: episode.id == player.session?.file) { player.play(episode); dismiss() }
-                        }
-                    }
-                }
-                if player.qualities.count > 1 {
-                    Section("Quality") {
-                        ForEach(player.qualities, id: \.name) { quality in
-                            row(quality.name, isOn: quality.url == player.item?.url) { player.select(quality); dismiss() }
-                        }
-                    }
-                }
-                if !engine.audioTracks.isEmpty {
-                    Section("Audio") {
-                        ForEach(engine.audioTracks) { track in
-                            row(name(track), isOn: track.id == engine.activeAudioTrackIndex) { engine.selectAudioTrack(index: track.id) }
-                        }
-                    }
-                }
-                if !engine.subtitleTracks.isEmpty {
-                    Section("Subtitles") {
-                        row(String(localized: "Off"), isOn: !engine.isSubtitleActive) { engine.clearSubtitle() }
-                        ForEach(engine.subtitleTracks) { track in
-                            row(name(track), isOn: engine.isSubtitleActive && track.id == engine.activeSubtitleTrackIndex) {
-                                engine.selectSubtitleTrack(index: track.id)
-                            }
-                        }
-                    }
-                }
-                Section("Speed") {
-                    ForEach([0.5, 0.75, 1, 1.25, 1.5, 2] as [Float], id: \.self) { rate in
-                        row("\(rate.formatted())×", isOn: engine.playbackRate == rate) { engine.setRate(rate) }
-                    }
-                }
-                Section("Picture") {
-                    row(String(localized: "Fit"), isOn: !fills) { fills = false; engine.videoGravity = .resizeAspect }
-                    row(String(localized: "Fill the screen"), isOn: fills) { fills = true; engine.videoGravity = .resizeAspectFill }
-                }
-            }
-            .navigationTitle("Tracks and settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            #endif
-        }
-        .onAppear { fills = engine.videoGravity == .resizeAspectFill }
-    }
-
-    private func row(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(verbatim: title)
-                Spacer()
-                if isOn { Image(systemName: "checkmark") }
-            }
-        }
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-
-    private func name(_ track: TrackInfo) -> String {
-        let language = track.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
-        let parts = [language, track.name == track.language ? nil : track.name, track.codec.uppercased()]
-        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
