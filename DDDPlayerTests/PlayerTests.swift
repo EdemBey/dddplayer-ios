@@ -11,6 +11,9 @@ func playsEpisodesAndResumes() async throws {
         for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(100)) }
         #expect(condition(), "\(what)")
     }
+    // The last position is applied at once: the default is to ask
+    UserDefaults.standard.set(1, forKey: Settings.Key.resumeMode.rawValue)
+    defer { UserDefaults.standard.removeObject(forKey: Settings.Key.resumeMode.rawValue) }
     let player = Player()
     player.engine.volume = 0
     /// The loudest decoded sample of the next second: the speakers are muted, the decoder is not.
@@ -62,5 +65,58 @@ func playsEpisodesAndResumes() async throws {
     player.open(link: link)
     try await wait("the torrent continues with the last episode") { isPlaying(next.title, from: 0.5) }
     #expect(player.failure == nil)
+    player.close()
+}
+
+/// Plays a video of a playlist with what Lampa sends beside it: TEST_RUNNER_VIDEO=<link to a video of 10 s or more> xcodebuild test ...
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["VIDEO"] != nil), .timeLimit(.minutes(2)))
+func playsPlaylistWithSegmentsAndAsksToResume() async throws {
+    let link = try #require(ProcessInfo.processInfo.environment["VIDEO"])
+    func wait(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<300 where !condition() { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(condition(), "\(what)")
+    }
+    let store = UserDefaults.standard
+    let keys = [Settings.Key.autoSkipOpening, .autoSkipDelay, .resumeMode, .defaultSpeed]
+    let before = keys.map { store.object(forKey: $0.rawValue) }
+    defer { for (key, value) in zip(keys, before) { store.set(value, forKey: key.rawValue) } }
+    store.set(false, forKey: Settings.Key.autoSkipOpening.rawValue)
+    store.set(0, forKey: Settings.Key.autoSkipDelay.rawValue)
+    store.set(0, forKey: Settings.Key.resumeMode.rawValue)
+    store.set(1.0, forKey: Settings.Key.defaultSpeed.rawValue)
+
+    func playlist(positions: String) throws -> Playlist {
+        let headers = #"{"X-DDD-Segments":"{\"0\":[{\"type\":\"op\",\"startTime\":0,\"endTime\":3}]}","X-DDD-Positions":"\#(positions)"}"#
+        return try #require(Playlist(json: #"{"url":"\#(link)","headers":\#(headers),"playlist":[{"url":"\#(link)","title":"One"}]}"#, link: link))
+    }
+    let player = Player()
+    player.engine.volume = 0
+
+    // A segment with the button, skipped by the button
+    player.open(try playlist(positions: "{}")) { _ in }
+    try await wait("plays") { player.engine.state == .playing && player.engine.clock.currentTime > 0 }
+    try await wait("the button") { player.skippable != nil }
+    #expect(player.segments == [.init(kind: .op, start: 0, end: 3)] && player.chapters.first?.title == "Opening")
+    #expect(player.resumeQuestion == nil)
+    player.skip(try #require(player.skippable))
+    try await wait("the segment is skipped") { player.engine.clock.currentTime >= 3 && player.seekTarget == nil }
+    try await wait("the button goes") { player.skippable == nil }
+    player.close()
+
+    // The same by itself, and the position the app knows is asked about
+    store.set(true, forKey: Settings.Key.autoSkipOpening.rawValue)
+    player.open(try playlist(positions: #"{\"0\":6000}"#)) { _ in }
+    try await wait("the question") { player.resumeQuestion != nil }
+    try await wait("paused for the question") { player.engine.state == .paused }
+    #expect(player.resumeQuestion == 6 && player.engine.clock.currentTime < 3, "the segment is not skipped while the user is asked")
+    player.answerResume(true)
+    try await wait("goes on from the position") { player.engine.state == .playing && player.engine.clock.currentTime >= 6 }
+    #expect(player.resumeQuestion == nil && player.failure == nil)
+    player.close()
+
+    // Started from the beginning, the segment is skipped without the button
+    player.open(try playlist(positions: "{}")) { _ in }
+    try await wait("auto skip") { player.engine.clock.currentTime >= 3 }
     player.close()
 }

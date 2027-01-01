@@ -14,11 +14,15 @@ final class Player: ObservableObject {
         var title: String
         var torrent: Torrent?
         var playlist: Playlist?
+        /// The names of the torrent's videos: the caller's heading of an episode, else the file names.
+        var titles: [Int: String] = [:]
         /// Of the torrent or the playlist.
         var file = 0
+        /// The playlist is the files of a torrent that TorBox gives: the positions go to the history, not to Lampa.
+        var isTorBox = false
 
         var episodes: [Episode] {
-            if let torrent { return torrent.videos.map { Episode(id: $0.id, title: $0.title) } }
+            if let torrent { return torrent.videos.map { Episode(id: $0.id, title: titles[$0.id] ?? $0.title) } }
             return playlist?.items.enumerated().map { Episode(id: $0.offset, title: $0.element.title) } ?? []
         }
     }
@@ -30,7 +34,7 @@ final class Player: ObservableObject {
 
     /// Times are in seconds of the video.
     struct Chapter: Identifiable, Equatable { let id: Int, title: String, start: Double }
-    struct Segment: Equatable {
+    struct Segment: Hashable {
         enum Kind: String { case op, ed, recap, preview }
         let kind: Kind, start: Double, end: Double
     }
@@ -40,6 +44,8 @@ final class Player: ObservableObject {
     let engine = AetherEngine()
     @Published var session: Session?
     @Published private(set) var failure: String?
+    /// What is going on before the picture: TorBox adds the torrent and waits for its files.
+    @Published private(set) var status: String?
     @Published private(set) var stats: Torrent.Stats?
     @Published private(set) var history = Library.history
     /// Where the user is seeking to, until the picture is there.
@@ -52,18 +58,44 @@ final class Player: ObservableObject {
     @Published private(set) var voiceovers: [Voiceover] = []
     @Published private(set) var voiceover: String?
     @Published private(set) var poster: URL?
+    /// The second track of the subtitles shown at the same time (two languages): the overlay draws `engine.secondarySubtitleCues`.
+    @Published private(set) var secondarySubtitles: Int?
     /// The saved position while the user is asked whether to go on from it.
     @Published private(set) var resumeQuestion: Double?
-    @Published var audioDelay = 0.0
+    @Published var audioDelay = 0.0 {
+        didSet { if audioDelay != oldValue { engine.setAudioDelay(audioDelay) } }
+    }
+    /// The overlay moves the subtitles by it: the engine only decodes them, it has no offset of its own.
     @Published var subtitleDelay = 0.0
 
     private var loading: Task<Void, Never>?
     private var seeking: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
+    private var watching: Task<Void, Never>?
+    private var sources: [Task<Void, Never>] = []
     private var scopedFile: URL?
     /// Who gets the positions of a playlist: they are not in the history here.
     private var onWatched: ((Playlist.Item) -> Void)?
     private var subscriptions: Set<AnyCancellable> = []
+    private lazy var music = AudioOverlay(engine: engine)
+
+    // What the user chose in this playlist goes on to its next videos
+    private var preferredQuality: String?
+    private var preferredVoiceover: String?
+    private var sessionAudio: String?
+    private var sessionSubtitles: String?
+    /// The quality before the user's choice: it is back if the new one does not start.
+    private var qualityBefore: Playlist.Quality?
+    private var audioResolved = false, subtitlesResolved = false, audioByUser = false
+    private var videoLoaded = false
+    private var autoSkipped: Set<Segment> = []
+    /// Those of the page and of the addresses it gave.
+    private var externalSegments: [Segment] = []
+    private var addedSubtitles: [ExternalSubtitleTrack] = []
+    private var torBoxRetried = false
+    private var playingURL: URL?
+    /// The video of the last load: a reload of it (another quality) keeps the delays.
+    private var loadedVideo: String?
 
     init() {
         // The picture is a bare layer without AVPlayerViewController, so the engine owns the audio session
@@ -72,6 +104,10 @@ final class Player: ObservableObject {
         // In the background the video is released, on the return it is paused at the same place
         engine.backgroundPlaybackEnabled = false
         engine.automaticallyRestoresForegroundVideo = true
+        // The card of the system with the poster, and the keys of the remote: next, previous, pause, seek
+        engine.ownsVideoNowPlayingSession = true
+        engine.ownsVideoNowPlayingCommands = true
+        engine.ownsSoftwareNowPlaying = true
         #if DEBUG
         // -mute 1: test runs make no sound on the Mac's speakers
         if UserDefaults.standard.bool(forKey: "mute") { engine.volume = 0 }
@@ -79,6 +115,20 @@ final class Player: ObservableObject {
         engine.$state.sink { [weak self] state in
             // The property gets its new value after this call
             Task { @MainActor in self?.changed(to: state) }
+        }.store(in: &subscriptions)
+        // The tracks come after the load, and in HLS one by one
+        Publishers.Merge(engine.$audioTracks.map { _ in }, engine.$subtitleTracks.map { _ in }).sink { [weak self] in
+            Task { @MainActor in self?.applyTracks() }
+        }.store(in: &subscriptions)
+        // A cover in the file (a Matroska attachment) is the picture of the card when Lampa gave no poster
+        engine.$metadata.compactMap { $0?.artworkData }.sink { [weak self] data in
+            Task { @MainActor in
+                guard let self, self.session != nil, self.poster == nil else { return }
+                self.engine.setNowPlayingMetadata(MediaMetadata(title: self.session?.title, artist: nil, album: nil, artworkData: data))
+            }
+        }.store(in: &subscriptions)
+        Publishers.Merge3(engine.$mediaChapters.map { _ in }, engine.$discChapters.map { _ in }, engine.$duration.map { _ in }).sink { [weak self] in
+            Task { @MainActor in self?.publishSegments() }
         }.store(in: &subscriptions)
     }
 
@@ -88,6 +138,8 @@ final class Player: ObservableObject {
     func open(url: URL) {
         if url.isFileURL { return open(file: url) }
         guard let request = PlayRequest(url) else { return }
+        // The keys of the Intent API besides the link (position, headers, subtitles, qualities) are for a link to a video
+        if let playlist = PlayRequest.playlist(url, link: request.link, title: request.title) { return open(playlist) { _ in } }
         open(link: request.link, title: request.title)
     }
 
@@ -108,9 +160,15 @@ final class Player: ObservableObject {
     /// `file` of a torrent, by default the last watched one.
     func open(_ source: Source, title: String, file: Int? = nil) {
         close()
-        let file = file ?? history.first { $0.source == source }?.file
+        // `so=` of a magnet link is the file that Lampa means; else the last watched one
+        var magnetFile: Int?
+        if case .link(let link) = source { magnetFile = TorrentNames.magnetFileIndex(link) }
+        let file = file ?? magnetFile ?? history.first { $0.source == source }?.file
         session = Session(source: source, title: title, file: file ?? 0)
         run { [self] in
+            if TorBox.key != nil, let torrent = try await torBoxInput(source) {
+                return try await openTorBox(torrent, title: title, file: file)
+            }
             let opened = try await openTorrent(source)
             // Another source may be on the screen already
             try Task.checkCancellation()
@@ -119,7 +177,9 @@ final class Player: ObservableObject {
                 throw TorrentError(errorDescription: String(localized: "There are no videos in this torrent"))
             }
             session?.torrent = torrent
-            try await play(video, of: torrent, title: torrent.videos.count == 1 && !title.isEmpty ? title : nil)
+            let names = TorrentNames.titles(caller: title, files: torrent.videos.map { ($0.path as NSString).lastPathComponent })
+            session?.titles = Dictionary(uniqueKeysWithValues: zip(torrent.videos.map(\.id), names))
+            try await play(video, of: torrent, title: session?.titles[video.id])
         }
     }
 
@@ -135,6 +195,7 @@ final class Player: ObservableObject {
     func play(_ episode: Episode) {
         guard let session else { return }
         savePosition()
+        addedSubtitles = []
         if let video = session.torrent?.videos.first(where: { $0.id == episode.id }), let torrent = session.torrent {
             run { [self] in try await play(video, of: torrent, title: nil) }
         } else if session.playlist != nil {
@@ -144,9 +205,17 @@ final class Player: ObservableObject {
 
     /// The links of the playing video in other qualities.
     var qualities: [Playlist.Quality] { item?.qualities ?? [] }
-    var item: Playlist.Item? { session.flatMap { $0.playlist?.items[$0.file] } }
+    var item: Playlist.Item? { session.flatMap { $0.playlist?.items.indices.contains($0.file) == true ? $0.playlist?.items[$0.file] : nil } }
 
+    /// By the user: the next videos of the playlist get this quality too.
     func select(_ quality: Playlist.Quality) {
+        guard item?.url != quality.url else { return }
+        qualityBefore = item?.qualities.first { $0.url == item?.url }
+        preferredQuality = quality.name
+        switchQuality(quality)
+    }
+
+    private func switchQuality(_ quality: Playlist.Quality) {
         guard let session, item?.url != quality.url else { return }
         savePosition()
         self.session?.playlist?.items[session.file].url = quality.url
@@ -171,13 +240,20 @@ final class Player: ObservableObject {
         loading?.cancel()
         seeking?.cancel()
         ticker?.cancel()
+        watching?.cancel()
+        cancelSources()
+        music.stop()
         seekTarget = nil
         stats = nil
         failure = nil
+        status = nil
         // The torrent's files are deleted when the engine and the session release it
         engine.stop()
         session = nil
         onWatched = nil
+        (preferredQuality, preferredVoiceover, sessionAudio, sessionSubtitles, qualityBefore, loadedVideo) = (nil, nil, nil, nil, nil, nil)
+        addedSubtitles = []
+        resetVideo()
         scopedFile?.stopAccessingSecurityScopedResource()
         scopedFile = nil
         UIApplication.shared.isIdleTimerDisabled = false
@@ -185,6 +261,7 @@ final class Player: ObservableObject {
 
     private func fail(_ message: String?) {
         failure = message ?? String(localized: "Playback failed")
+        status = nil
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -200,6 +277,8 @@ final class Player: ObservableObject {
         seeking?.cancel()
         seekTarget = nil
         failure = nil
+        cancelSources()
+        music.stop()
         UIApplication.shared.isIdleTimerDisabled = true
         loading = Task {
             await previous?.value
@@ -220,45 +299,80 @@ final class Player: ObservableObject {
         case .link(let link):
             if TorrentLogic.isMagnet(link) { return try await Torrent.open(link) }
             guard let url = URL(string: link), TorrentLogic.isTorrentFile(url) else { return nil }
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode ?? 200 == 200 else { throw URLError(.badServerResponse) }
-            return try await Torrent.open(Library.torrentFiles.appending(path: Library.keepTorrentFile(data)).path)
+            return try await Torrent.open(Library.torrentFiles.appending(path: try await keepTorrentFile(url)).path)
         }
+    }
+
+    private func keepTorrentFile(_ url: URL) async throws -> String {
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard (response as? HTTPURLResponse)?.statusCode ?? 200 == 200 else { throw URLError(.badServerResponse) }
+        return try Library.keepTorrentFile(data)
     }
 
     private func play(_ source: Source) async throws {
         switch source {
         case .link(let link):
             guard let url = URL(string: link) else { throw URLError(.badURL) }
-            try await load(.url(url))
+            try await load(.url(url), options: plainOptions(of: url))
         case .file(let bookmark):
             var stale = false
             let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
             if url.startAccessingSecurityScopedResource() { scopedFile = url }
-            try await load(.url(url))
+            try await load(.url(url), options: plainOptions(of: url))
         case .torrentFile: break // opened as a torrent
         }
     }
 
     private func play(_ video: TorrentFile, of torrent: Torrent, title: String?) async throws {
         session?.file = video.id
-        session?.title = title ?? video.title
+        session?.title = title ?? session?.titles[video.id] ?? video.title
         watch(torrent)
         let stream = try await Task.detached { try torrent.stream(video) }.value
         try Task.checkCancellation()
-        try await load(.custom(TorrentReader(stream: stream)))
+        try await load(.custom(TorrentReader(stream: stream)), options: plainOptions(of: nil))
     }
 
+    /// The video of the playlist: its own headers and subtitles, the quality and the voiceover of the earlier videos.
     private func playItem(_ index: Int) async throws {
         session?.file = index
-        guard let playlist = session?.playlist, let item, let url = URL(string: item.url) else { throw URLError(.badURL) }
+        guard session?.playlist?.items.indices.contains(index) == true, let playlist = session?.playlist else { throw URLError(.badURL) }
+        carryOver(to: index)
+        guard let item, Playlist.isWeb(item.url) || TorBox.reference(item.url) != nil else { throw URLError(.badURL) }
         session?.title = item.title
-        var options = LoadOptions()
+        refreshItem()
+        var options = plainOptions(of: nil)
         options.httpHeaders = playlist.headers
-        options.externalSubtitles = item.subtitles.compactMap { subtitles in
-            URL(string: subtitles.url).map { ExternalSubtitleTrack(url: $0, name: subtitles.name) }
+        var url = URL(string: item.url)
+        if let reference = TorBox.reference(item.url) {
+            url = try await TorBox.downloadURL(torrent: reference.torrent, file: reference.file, refresh: torBoxRetried)
+            // The link of the CDN is for the video alone: the key of the account is not sent there
+            options.httpHeaders = [:]
         }
+        guard let url else { throw URLError(.badURL) }
+        playingURL = url
+        var subtitles: [ExternalSubtitleTrack] = []
+        for entry in item.subtitles {
+            var link = URL(string: entry.url)
+            if let reference = TorBox.reference(entry.url) { link = try? await TorBox.downloadURL(torrent: reference.torrent, file: reference.file) }
+            if let link { subtitles.append(ExternalSubtitleTrack(url: link, name: entry.name.isEmpty ? nil : entry.name, language: Self.language(of: entry.name))) }
+        }
+        options.externalSubtitles = subtitles + addedSubtitles
         try await load(.url(url), options: options)
+    }
+
+    /// The quality and the voiceover chosen earlier in this playlist, when the video has them in its list.
+    private func carryOver(to index: Int) {
+        guard var item = session?.playlist?.items[index] else { return }
+        if let id = preferredVoiceover, let chosen = item.voiceovers.first(where: { $0.id == id }), !chosen.selected {
+            Self.apply(chosen, to: &item)
+        }
+        if let name = preferredQuality, let quality = item.qualities.first(where: { $0.name == name }) { item.url = quality.url }
+        session?.playlist?.items[index] = item
+    }
+
+    /// "Rus" or "eng" in the name of a subtitle file is its language.
+    private static func language(of name: String) -> String? {
+        name.split(whereSeparator: { !$0.isLetter }).lazy.compactMap { TrackLogic.primaryLanguage(String($0)) }.first { SubtitleLanguages.find($0) != nil }
     }
 
     private func load(_ source: MediaSource, options: LoadOptions = LoadOptions()) async throws {
@@ -268,21 +382,503 @@ final class Player: ObservableObject {
         options.matchContentEnabled = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? true
         #endif
-        let entry = history.first { $0.source == session?.source }
-        let position = item?.position ?? entry?.positions[session?.file ?? 0] ?? 0
+        resetVideo()
+        // The delays are of one video: another quality of it keeps them
+        let video = "\(session?.id.uuidString ?? "")/\(session?.file ?? 0)"
+        if video != loadedVideo { (audioDelay, subtitleDelay, loadedVideo) = (0, 0, video) }
+        options.audioDelaySeconds = audioDelay
+        let (position, question) = resumePoint()
         try await engine.load(source: source, startPosition: position > 0 ? position : nil, options: options)
+        try Task.checkCancellation()
+        videoLoaded = true
+        // 0 would pause: the setting is not there yet
+        let speed = Settings.double(.defaultSpeed)
+        engine.setRate(speed > 0 ? Float(speed) : 1)
+        if let question, ResumeRule.isMeaningful(question, duration: engine.duration) {
+            engine.pause()
+            resumeQuestion = question
+        }
+        applyTracks()
+        publishSegments()
+        startWatching()
+        announce()
+        resolveSources()
+    }
+
+    /// The options of a video that has no playlist: the languages, the subtitles next to a file, the sound.
+    private func plainOptions(of file: URL?) -> LoadOptions {
+        var options = LoadOptions()
+        options.preferredAudioLanguages = TrackLogic.preferredLanguages(Settings.string(.audioLanguage))
+        // The other modes are decided when the tracks are known
+        if Settings.int(.subtitleAuto) == 0 { options.preferredSubtitleLanguages = TrackLogic.preferredLanguages(Settings.string(.subtitleLanguage)) }
+        options.audioShaping = Self.shaping()
+        options.externalSubtitles = (file.map(SubtitleFinder.sidecars) ?? []) + addedSubtitles
+        return options
+    }
+
+    /// The sound of the settings: the voice, the number of channels, the loudness.
+    /// shortcut: the loudness boost of the Android player is a fixed gain; the engine raises the quiet sources to a target, 1 dB of boost is 1 LUFS up from -26
+    static func shaping() -> AudioShaping {
+        var shaping = AudioShaping()
+        shaping.dialogueGainDB = Double(min(12, max(0, Settings.int(.voiceBoost))))
+        // 0 is as in the source, 1 is 7.1, 2 is 5.1, 3 is 4.0, 4 is 2.0
+        shaping.maxChannels = [nil, 8, 6, 4, 2][min(4, max(0, Settings.int(.outputChannels)))]
+        let boost = Settings.int(.loudnessBoost) / 100
+        if boost > 0 { shaping.loudnessTargetLUFS = -26 + Double(min(10, boost)) }
+        return shaping
+    }
+
+    // MARK: - Where to start
+
+    /// Where the video starts and the position to ask about. A position that Lampa (or the link) gives is applied at once;
+    /// one of the player's own (the history) or known to the app goes by the setting "continue watching".
+    private func resumePoint() -> (position: Double, question: Double?) {
+        if let item, item.position > 0 { return (item.position, nil) }
+        var saved = 0.0, duration = 0.0
+        if let item, onWatched != nil {
+            saved = item.knownPosition
+        } else if let session, let entry = history.first(where: { $0.source == session.source }) {
+            (saved, duration) = (entry.positions[session.file] ?? 0, entry.duration)
+        }
+        guard ResumeRule.isMeaningful(saved, duration: duration) else { return (0, nil) }
+        switch Settings.int(.resumeMode) {
+        case 1: return (saved, nil)
+        case 2: return (0, nil)
+        default: return (0, saved)
+        }
+    }
+
+    /// By the user: a position to go on from, or the beginning.
+    func answerResume(_ goOn: Bool) {
+        let position = resumeQuestion
+        resumeQuestion = nil
+        if goOn, let position { seek(to: position) }
+        engine.play()
+    }
+
+    // MARK: - TorBox
+
+    /// What TorBox gets: a magnet link or the bytes of a .torrent file; nil for a video that is no torrent.
+    private func torBoxInput(_ source: Source) async throws -> (magnet: String?, file: (name: String, data: Data)?)? {
+        switch source {
+        case .file: return nil
+        case .torrentFile(let name): return (nil, (name, try Data(contentsOf: Library.torrentFiles.appending(path: name))))
+        case .link(let link):
+            if TorrentLogic.isMagnet(link) { return (link, nil) }
+            guard let url = URL(string: link), TorrentLogic.isTorrentFile(url) else { return nil }
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return (nil, (url.lastPathComponent, data))
+        }
+    }
+
+    private func openTorBox(_ input: (magnet: String?, file: (name: String, data: Data)?), title: String, file: Int?) async throws {
+        let torrent = try await TorBox.open(magnet: input.magnet, file: input.file) { [self] in status = $0 }
+        status = nil
+        try Task.checkCancellation()
+        let videos = torrent.videos
+        guard !videos.isEmpty else { throw TorrentError(errorDescription: String(localized: "There are no videos in this torrent")) }
+        let names = TorrentNames.titles(caller: title, files: videos.map(\.displayName))
+        let items = zip(videos, names).map { video, name in
+            Playlist.Item(url: TorBox.link(torrent: torrent.id, file: video), title: name,
+                          subtitles: torrent.subtitles(of: video).map { .init(name: $0.displayName, url: TorBox.link(torrent: torrent.id, file: $0)) })
+        }
+        let start = min(max(0, file ?? 0), items.count - 1)
+        session?.playlist = Playlist(items: items, start: start)
+        session?.isTorBox = true
+        try await playItem(start)
     }
 
     // MARK: - Features
 
-    func skip(_ segment: Segment) { seek(to: segment.end) }
-    func select(_ voiceover: Voiceover) {}
-    func answerResume(_ goOn: Bool) { resumeQuestion = nil }
+    /// To the end of the segment; at the end of the episode it is the end of the episode.
+    func skip(_ segment: Segment) { seek(to: SkipSegments.target(end: segment.end, duration: engine.duration)) }
+
+    /// By the user: the next videos of the playlist get this voiceover too.
+    func select(_ voiceover: Voiceover) {
+        guard let session, var item, let chosen = item.voiceovers.first(where: { $0.id == voiceover.id }) else { return }
+        preferredVoiceover = chosen.id
+        guard !chosen.selected else { return }
+        switchVoiceover(chosen, of: &item, at: session.file)
+    }
+
+    /// The position stays, and so does the quality when the new voiceover has it.
+    private func switchVoiceover(_ chosen: Playlist.Voiceover, of item: inout Playlist.Item, at index: Int) {
+        savePosition()
+        // `savePosition` wrote the position to the item that is in the session
+        let position = session?.playlist?.items[index].position ?? 0
+        item.position = position
+        Self.apply(chosen, to: &item)
+        session?.playlist?.items[index] = item
+        run { [self] in try await playItem(index) }
+    }
+
+    /// Each voiceover has its own stream and its own qualities: the link of the video is replaced, the quality stays
+    /// when the voiceover has one of that name, else the link of the voiceover plays and the menu has "Auto".
+    static func apply(_ chosen: Playlist.Voiceover, to item: inout Playlist.Item) {
+        let name = item.qualities.first { $0.url == item.url }?.name
+        let quality = chosen.qualities.first { $0.name == name }
+        item.url = quality?.url ?? chosen.url
+        item.qualities = quality != nil ? chosen.qualities : [Playlist.Quality(name: "Auto", url: chosen.url)] + chosen.qualities
+        item.voiceovers = item.voiceovers.map { var voiceover = $0; voiceover.selected = $0.url == chosen.url; return voiceover }
+    }
+
     /// By the user: remembered, unlike `engine.selectAudioTrack`.
-    func selectAudio(_ index: Int) { engine.selectAudioTrack(index: index) }
+    func selectAudio(_ index: Int) {
+        guard let track = engine.audioTracks.first(where: { $0.id == index }) else { return engine.selectAudioTrack(index: index) }
+        audioByUser = true
+        audioResolved = true
+        sessionAudio = TrackLogic.audioSignature(track)
+        // Once per video, the last choice: not every track that was tried on the way
+        if Settings.int(.audioMemory) == 2 { TrackLogic.recordAudioChoice(sessionAudio!, label: audioName(track)) }
+        remember(audio: index)
+        engine.selectAudioTrack(index: index)
+    }
+
     /// nil turns them off.
     func selectSubtitles(_ index: Int?) {
+        subtitlesResolved = true
+        let tracks = engine.subtitleTracks
+        let chosen = index.flatMap { index in tracks.first { $0.id == index } }
+        sessionSubtitles = TrackLogic.subtitleSignature(chosen.map { .track($0) } ?? .off, in: tracks)
+        remember(subtitles: index ?? -1)
+        if index == nil || index == secondarySubtitles { toggleSecondarySubtitles(nil) }
         if let index { engine.selectSubtitleTrack(index: index) } else { engine.clearSubtitle() }
+    }
+
+    /// Shows a second track together with the chosen one; the same track again, or nil, takes it off.
+    func toggleSecondarySubtitles(_ index: Int?) {
+        if let index, index != secondarySubtitles {
+            engine.selectSecondarySubtitleTrack(index: index)
+            secondarySubtitles = index
+        } else if secondarySubtitles != nil {
+            engine.clearSecondarySubtitle()
+            secondarySubtitles = nil
+        }
+    }
+
+    /// The name of an audio track: the app knows the names of the tracks of its streams (X-DDD-Audio), the file often does not.
+    func audioName(_ track: TrackInfo) -> String {
+        let position = engine.audioTracks.firstIndex { $0.id == track.id } ?? -1
+        let hint = item?.audioNames.indices.contains(position) == true ? item?.audioNames[position] : nil
+        return hint.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? track.name
+    }
+
+    /// Selects the audio and the subtitles a video starts with, when they are known. Run again when the tracks change:
+    /// in HLS they come one by one. Each is decided once per video.
+    private func applyTracks() {
+        guard session != nil, videoLoaded else { return }
+        let audio = engine.audioTracks, subtitles = engine.subtitleTracks
+        let memory = remembered()
+        if !audioResolved, !audio.isEmpty {
+            audioResolved = true
+            let mode = Settings.int(.audioMemory)
+            let signatures = (sessionAudio.map { [$0] } ?? []) + (mode == 2 ? TrackLogic.audioStats.map(\.signature) : [])
+            // The track of this video is kept unless the playlist has its own choice (and the setting is not "do not remember")
+            let saved = sessionAudio == nil || mode == 0 ? memory.audio.flatMap { id in audio.first { $0.id == id } } : nil
+            let pick = item?.audioPick.flatMap { audio.indices.contains($0) ? audio[$0] : nil }
+            let target = saved ?? (sessionAudio == nil ? pick : nil) ?? (mode == 0 ? nil : TrackLogic.rememberedAudio(audio, signatures: signatures))
+            if let target, target.id != engine.activeAudioTrackIndex { engine.selectAudioTrack(index: target.id) }
+        }
+        if !subtitlesResolved, !subtitles.isEmpty || sessionSubtitles == TrackLogic.subtitlesOffSignature {
+            subtitlesResolved = true
+            var target: TrackLogic.Subtitles?
+            if let signature = sessionSubtitles {
+                target = TrackLogic.findSubtitles(subtitles, signature: signature)
+            } else if let id = memory.subtitles {
+                target = id < 0 ? .off : subtitles.first { $0.id == id }.map { .track($0) }
+            }
+            if target == nil, sessionSubtitles != nil || memory.subtitles == nil {
+                let language = audio.first { $0.id == engine.activeAudioTrackIndex }?.language
+                target = TrackLogic.autoSubtitles(subtitles, mode: Settings.int(.subtitleAuto),
+                                                  preferred: TrackLogic.preferredLanguages(Settings.string(.subtitleLanguage)), audioLanguage: language)
+            }
+            switch target {
+            case .off: if engine.isSubtitleActive { engine.clearSubtitle() }
+            case .track(let track): if track.id != engine.activeSubtitleTrackIndex || !engine.isSubtitleActive { engine.selectSubtitleTrack(index: track.id) }
+            case nil: break
+            }
+        }
+    }
+
+    // MARK: - Tracks of a video that was watched
+
+    private static let memoryKey = "video_tracks", memoryLimit = 200
+
+    /// The audio and the subtitles the user chose for this video (a key of the app where the links are signed, else the link).
+    private func remembered() -> (audio: Int?, subtitles: Int?) {
+        guard let key = memoryKey, let entry = (UserDefaults.standard.dictionary(forKey: Self.memoryKey)?[key]) as? [String: Int] else { return (nil, nil) }
+        return (entry["audio"], entry["subtitles"])
+    }
+
+    private func remember(audio: Int? = nil, subtitles: Int? = nil) {
+        guard let key = memoryKey else { return }
+        var all = UserDefaults.standard.dictionary(forKey: Self.memoryKey) ?? [:]
+        var entry = all[key] as? [String: Int] ?? [:]
+        if let audio { entry["audio"] = audio }
+        if let subtitles { entry["subtitles"] = subtitles }
+        entry["time"] = Int(Date.now.timeIntervalSince1970)
+        all[key] = entry
+        // The oldest go first
+        if all.count > Self.memoryLimit {
+            for old in all.sorted(by: { (($0.value as? [String: Int])?["time"] ?? 0) < (($1.value as? [String: Int])?["time"] ?? 0) }).prefix(all.count - Self.memoryLimit) { all[old.key] = nil }
+        }
+        UserDefaults.standard.set(all, forKey: Self.memoryKey)
+    }
+
+    private var memoryKey: String? {
+        guard let session else { return nil }
+        if let key = item?.key { return "key:\(key)" }
+        if let item, !session.isTorBox { return item.url }
+        switch session.source {
+        case .link(let link): return "\(link)#\(session.file)"
+        case .torrentFile(let name): return "\(name)#\(session.file)"
+        case .file: return session.source.fileURL?.absoluteString
+        }
+    }
+
+    // MARK: - Segments and chapters
+
+    /// The chapters of the file, of the disc first; and the segments to skip with them.
+    private func publishSegments() {
+        guard session != nil else { return }
+        let container = (engine.discChapters.isEmpty ? engine.mediaChapters : engine.discChapters).enumerated()
+            .map { Chapter(id: $0.offset, title: $0.element.name, start: $0.element.startSeconds) }
+        let duration = engine.duration
+        // The segments of the chapters of the file are ahead of the others when they overlap, like the own ones
+        let merged = SkipSegments.combine(SkipSegments.fromChapters(container, duration: duration), externalSegments)
+        if merged != segments { segments = merged }
+        let list = SkipSegments.mergeChapters(container, merged, duration: duration, title: Self.chapterTitle, episode: String(localized: "Episode"))
+        if list != chapters { chapters = list }
+    }
+
+    private static func chapterTitle(_ kind: Segment.Kind) -> String {
+        switch kind {
+        case .op: return String(localized: "Opening")
+        case .ed: return String(localized: "Ending")
+        case .recap: return String(localized: "Recap")
+        case .preview: return String(localized: "Preview")
+        }
+    }
+
+    /// Jumps to the next chapter; on the last one it is the next episode. Without chapters: 5 minutes on.
+    func nextChapter() {
+        let position = engine.clock.currentTime
+        if chapters.isEmpty {
+            let step = 300.0
+            return seek(to: min(((position / step).rounded(.down) + 1) * step, engine.duration))
+        }
+        if let next = chapters.first(where: { $0.start > position }) { seek(to: next.start) } else if let next = neighbour(1) { play(next) }
+    }
+
+    /// Restarts the chapter, or at its start goes to the one before it. Without chapters: 5 minutes back.
+    func previousChapter() {
+        let position = engine.clock.currentTime
+        if chapters.isEmpty {
+            let step = 300.0
+            return seek(to: max(0, ((position / step).rounded(.down) - 1) * step))
+        }
+        guard let current = chapters.lastIndex(where: { $0.start < position }) else { return }
+        // Close to the start of a chapter, a second press goes on to the chapter before
+        seek(to: chapters[position - chapters[current].start < 3 && current > 0 ? current - 1 : current].start)
+    }
+
+    /// The segments of the page come at once, those of an address when the duration is known (they are chosen by it).
+    private func loadSegments() {
+        let item = item
+        externalSegments = item?.segments ?? []
+        publishSegments()
+        guard let item, !item.segmentURLs.isEmpty || !item.aniskipURLs.isEmpty else { return }
+        let index = session?.file, id = session?.id
+        sources.append(Task { [weak self] in
+            // Up to 20 seconds for the duration
+            var duration = 0.0
+            for _ in 0..<80 where duration <= 0 {
+                guard let self, !Task.isCancelled, self.session?.id == id, self.session?.file == index else { return }
+                duration = self.engine.duration
+                if duration <= 0 { try? await Task.sleep(for: .milliseconds(250)) }
+            }
+            // AniSkip: the episode and its neighbours, only the results of the length of this video
+            var matched: [[Segment]] = []
+            for address in item.aniskipURLs {
+                matched.append(await SiteAPI.fetch(address).map { SkipSegments.parseAniSkipMatching($0, duration: duration) } ?? [])
+            }
+            let listed = await SkipSegments.fromURLs(item.segmentURLs) { address in
+                await SiteAPI.fetch(SkipSegments.url(address, duration: duration)).map { SkipSegments.parse($0, duration: duration) } ?? []
+            }
+            guard let self, !Task.isCancelled, self.session?.id == id, self.session?.file == index else { return }
+            // The own ones are ahead of AniSkip when they overlap
+            externalSegments = SkipSegments.combine(SkipSegments.combine(item.segments, SkipSegments.mergeByType(matched)), listed)
+            publishSegments()
+        })
+    }
+
+    /// Every quarter of a second: the segment for the button, and the one to skip by itself.
+    private func startWatching() {
+        watching?.cancel()
+        watching = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.watchPosition()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    private func watchPosition() {
+        guard session != nil, engine.state == .playing || engine.state == .paused else { return skippableChanged(nil) }
+        let position = engine.clock.currentTime
+        // While the user seeks, the position is on its way; while the user is asked about the position, nothing is skipped
+        if seekTarget == nil, resumeQuestion == nil {
+            let enabled = Set(zip([Settings.Key.autoSkipOpening, .autoSkipEnding, .autoSkipRecap, .autoSkipPreview], [Segment.Kind.op, .ed, .recap, .preview]).filter { Settings.bool($0.0) }.map(\.1))
+            let delay = Double(SkipSegments.normalizeDelay(Settings.int(.autoSkipDelay)))
+            if let next = SkipSegments.autoSkip(segments, at: position, skipped: autoSkipped, enabled: enabled, delay: delay) {
+                autoSkipped.insert(next)
+                return skip(next)
+            }
+        }
+        // The button may go out before the end of the segment (the setting), and OK on the remote still skips all of it
+        skippableChanged(SkipSegments.button(segments, at: position, buttonSeconds: SkipSegments.normalizeButtonSeconds(Settings.int(.segmentButtonSeconds))))
+    }
+
+    private func skippableChanged(_ segment: Segment?) { if skippable != segment { skippable = segment } }
+
+    // MARK: - Qualities and voiceovers of the playlist
+
+    /// The addresses that Lampa gave for the playing video: its qualities and its voiceovers are asked for once,
+    /// and the choice of the earlier videos is applied when the list arrives.
+    private func resolveSources() {
+        guard let item, let index = session?.file else { return }
+        let id = session?.id
+        if item.qualities.isEmpty, let address = item.qualitySource {
+            sources.append(Task { [weak self] in
+                guard let body = await SiteAPI.fetch(address) else { return }
+                let list = SiteAPI.qualities(descriptor: address, body: body)
+                guard !list.isEmpty, let self, !Task.isCancelled, self.session?.id == id else { return }
+                self.session?.playlist?.items[index].qualities = [Playlist.Quality(name: "Auto", url: item.url)] + list
+                refreshItem()
+                if self.session?.file == index, let name = preferredQuality, let quality = list.first(where: { $0.name == name }) { switchQuality(quality) }
+            })
+        }
+        if item.voiceovers.isEmpty, let address = item.voiceoverSource {
+            sources.append(Task { [weak self] in
+                guard let body = await SiteAPI.fetch(address) else { return }
+                let list = SiteAPI.voiceovers(body)
+                guard !list.isEmpty, let self, !Task.isCancelled, self.session?.id == id else { return }
+                self.session?.playlist?.items[index].voiceovers = list
+                refreshItem()
+                // The voiceover of the earlier episodes: the video has played a second or two with its own until now
+                if self.session?.file == index, var current = self.item, let preferred = preferredVoiceover,
+                   let chosen = list.first(where: { $0.id == preferred }), !chosen.selected {
+                    switchVoiceover(chosen, of: &current, at: index)
+                }
+            })
+        }
+    }
+
+    private func cancelSources() {
+        sources.forEach { $0.cancel() }
+        sources = []
+    }
+
+    /// The lists of the playing video of the playlist, for the screen.
+    private func refreshItem() {
+        voiceovers = item?.voiceovers.map { Voiceover(id: $0.id, name: $0.name) } ?? []
+        voiceover = item?.voiceovers.first { $0.selected }?.id
+        poster = item?.poster.flatMap(URL.init)
+    }
+
+    /// What belongs to one video only.
+    private func resetVideo() {
+        videoLoaded = false
+        audioResolved = false
+        subtitlesResolved = false
+        audioByUser = false
+        autoSkipped = []
+        externalSegments = []
+        secondarySubtitles = nil
+        resumeQuestion = nil
+        skippable = nil
+        if !segments.isEmpty { segments = [] }
+        if !chapters.isEmpty { chapters = [] }
+        refreshItem()
+    }
+
+    // MARK: - Now Playing
+
+    /// The card of the system: the title, the poster, and the keys for the next and the previous video.
+    private func announce() {
+        guard let session else { return }
+        engine.setNowPlayingMetadata(MediaMetadata(title: session.title, artist: nil, album: nil, artworkData: nil))
+        var onNext: (@MainActor () -> Void)?, onPrevious: (@MainActor () -> Void)?
+        if let next = neighbour(1) { onNext = { [weak self] in self?.play(next) } }
+        if let previous = neighbour(-1) { onPrevious = { [weak self] in self?.play(previous) } }
+        engine.setNowPlayingTrackCommands(next: onNext, previous: onPrevious)
+        loadSegments()
+        music.start(item?.overlay)
+        guard let poster else { return }
+        let id = session.id
+        Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: poster), data.count < 5_000_000 else { return }
+            guard let self, self.session?.id == id, self.poster == poster else { return }
+            self.engine.setNowPlayingMetadata(MediaMetadata(title: self.session?.title, artist: nil, album: nil, artworkData: data))
+        }
+    }
+
+    // MARK: - Subtitles of the search
+
+    /// What to search for, nil if the names of the video say nothing. `typed` is the user's own title.
+    func subtitleQuery(typed: String? = nil) -> SubtitleSearch.Query? {
+        guard let session else { return nil }
+        let playing: SubtitleSearch.Query? = item?.tmdb.map { SubtitleSearch.Query(session.title, season: $0.season, episode: $0.episode, tmdb: $0.id) } ?? nameQuery
+        return typed.map { SubtitleSearch.typedQuery($0, playing: playing, videoTitle: session.title) } ?? playing
+    }
+
+    private var nameQuery: SubtitleSearch.Query? {
+        guard let session else { return nil }
+        // The last part of a link is rarely the name ("720.mp4"), the one of a file usually is
+        let fileName = item.flatMap { URL(string: $0.url)?.lastPathComponent } ?? session.source.fileURL?.lastPathComponent
+        return session.source.fileURL != nil ? SubtitleSearch.query(fileName, session.title) : SubtitleSearch.query(session.title, fileName)
+    }
+
+    /// The title shown before the search, for the user to correct.
+    var subtitleSearchTitle: String {
+        guard let named = nameQuery else { return session?.title.trimmingCharacters(in: .whitespaces) ?? "" }
+        return named.episode == nil && named.year != nil ? "\(named.title) (\(named.year!))" : named.title
+    }
+
+    /// The languages of the search: the chosen ones, else those of the settings and of the device, and English.
+    var subtitleSearchLanguages: [String] {
+        get {
+            let chosen = Settings.string(.subtitleSearchLanguages).split(separator: ",").map(String.init)
+            if !chosen.isEmpty { return chosen }
+            let own = TrackLogic.preferredLanguages(Settings.string(.subtitleLanguage))
+            var result: [String] = []
+            for code in (own.isEmpty ? Locale.preferredLanguages.compactMap { TrackLogic.primaryLanguage($0) } : own) + ["en"] {
+                for language in SubtitleLanguages.fromDevice(code) where !result.contains(language) { result.append(language) }
+            }
+            return result
+        }
+        set { UserDefaults.standard.set(newValue.joined(separator: ","), forKey: Settings.Key.subtitleSearchLanguages.rawValue) }
+    }
+
+    /// By TMDB's number if the app gave it; by the name if there is none or nothing was found for it.
+    func searchSubtitles(_ query: SubtitleSearch.Query) async -> SubtitleSearch.Result? {
+        let languages = subtitleSearchLanguages, key = OpenSubtitles.key ?? ""
+        let byName = query.tmdb == nil ? nil : SubtitleSearch.byName(query, nameQuery)
+        let found = await SubtitleSearch.search(query, languages: languages, key: key)
+        guard let byName, found?.hits.isEmpty ?? true else { return found }
+        return await SubtitleSearch.search(byName, languages: languages, key: key).flatMap { $0.hits.isEmpty ? nil : $0 } ?? found
+    }
+
+    func downloadSubtitles(_ hit: SubtitleSearch.Hit) async throws -> URL? {
+        try await SubtitleSearch.download(hit, into: URL.cachesDirectory.appending(path: "subtitles"), key: OpenSubtitles.key ?? "")
+    }
+
+    /// Adds the file to the playing video and turns it on. It stays for the reloads of this video (another quality).
+    func addSubtitles(file: URL, language: String? = nil) {
+        let track = ExternalSubtitleTrack(url: file, name: file.deletingPathExtension().lastPathComponent, language: language)
+        addedSubtitles.append(track)
+        let info = engine.addExternalSubtitleTrack(track)
+        selectSubtitles(info.id)
     }
 
     // MARK: - Playback
@@ -291,15 +887,29 @@ final class Player: ObservableObject {
         // By now it may be the state of the previous video
         guard session != nil, engine.state == state else { return }
         switch state {
-        case .playing: UIApplication.shared.isIdleTimerDisabled = true
+        case .playing:
+            UIApplication.shared.isIdleTimerDisabled = true
+            (qualityBefore, torBoxRetried) = (nil, false)
         case .paused: UIApplication.shared.isIdleTimerDisabled = false
         case .error:
             let info = engine.errorInfo
-            // A quality the device cannot decode (4K in the simulator, Dolby Vision without hardware): try the next one down
-            if failure == nil, let info, [.nativeItemFailed, .softwarePipelineFailed, .dolbyVisionRequiresHardware].contains(info.kind),
-               let lower = lowerQuality {
-                select(lower)
-            } else if failure == nil {
+            if failure != nil { break }
+            if let before = qualityBefore {
+                // The quality of the user did not start: the one before it, from the same place
+                qualityBefore = nil
+                preferredQuality = before.name
+                switchQuality(before)
+            } else if let reference = item.flatMap({ TorBox.reference($0.url) }), !torBoxRetried, let index = session?.file {
+                // The link of TorBox may have expired, or its node is out of reach: another link, another node
+                torBoxRetried = true
+                if let host = playingURL?.host?.lowercased() { TorBox.failedHosts.insert(host) }
+                TorBox.forget(torrent: reference.torrent, file: reference.file)
+                savePosition()
+                run { [self] in try await playItem(index) }
+            } else if let info, [.nativeItemFailed, .softwarePipelineFailed, .dolbyVisionRequiresHardware].contains(info.kind), let lower = lowerQuality {
+                // A quality the device cannot decode (4K in the simulator, Dolby Vision without hardware): try the next one down
+                switchQuality(lower)
+            } else {
                 fail(session?.torrent?.error ?? info?.message)
             }
         case .ended:
@@ -346,7 +956,8 @@ final class Player: ObservableObject {
             // Watched to the end: the next time from the beginning
             if item.position > item.duration * 0.95 { item.position = 0 }
             self.session?.playlist?.items[session.file] = item
-            return
+            // The files of TorBox are in the history, those of Lampa are not
+            guard session.isTorBox else { return }
         }
         var entry = history.first { $0.source == session.source } ?? HistoryEntry(source: session.source, title: session.title)
         entry.watched(file: session.file, title: session.title, position: engine.clock.currentTime, duration: engine.duration)
@@ -376,5 +987,12 @@ final class Player: ObservableObject {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+}
+
+/// The rule of "continue watching": less than 5 seconds or more than 95 % is not worth a question.
+enum ResumeRule {
+    static func isMeaningful(_ position: Double, duration: Double) -> Bool {
+        position >= 5 && (duration <= 0 || position / duration <= 0.95)
     }
 }
