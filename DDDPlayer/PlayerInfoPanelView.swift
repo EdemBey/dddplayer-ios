@@ -124,9 +124,17 @@ struct PlayerClockView: View {
                 Text(context.date, format: .dateTime.hour().minute()).font(.title3.bold()).monospacedDigit()
                 if engine.duration > 0, !engine.isLive {
                     let end = PlayerLogic.endTime(from: context.date, remaining: max(0, engine.duration - clock.currentTime), rate: Double(engine.playbackRate))
-                    Text("Ends at \(end.formatted(.dateTime.hour().minute()))").font(.footnote).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
+                    Text("Ends at \(end.formatted(.dateTime.hour().minute()))").monospacedDigit()
+                        #if os(tvOS)
+                        .font(.system(size: 25, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                        #else
+                        .font(.footnote).foregroundStyle(.white.opacity(0.7))
+                        #endif
                 }
             }
+            #if os(tvOS)
+            .shadow(color: .black.opacity(0.5), radius: 8)
+            #endif
         }
     }
 }

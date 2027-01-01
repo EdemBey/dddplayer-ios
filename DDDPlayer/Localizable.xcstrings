@@ -1521,7 +1521,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Черный"
+            "value": "Чёрный"
           }
         },
         "uk": {
@@ -2081,7 +2081,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Темно-серый"
+            "value": "Тёмно-серый"
           }
         },
         "uk": {
@@ -2557,7 +2557,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Глобальные настройки"
+            "value": "Настройки приложения"
           }
         },
         "uk": {
@@ -2949,7 +2949,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Имя необязательно; пустое заменяется адресом узла"
+            "value": "Название можно не указывать — вместо него будет адрес сервера"
           }
         },
         "uk": {
@@ -3481,7 +3481,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Воспроизведение начинается с этой скорости; прямой эфир всегда идёт на 1.00x."
+            "value": "Видео начинается со скоростью по умолчанию; прямой эфир всегда идёт на 1.00x."
           }
         },
         "uk": {
@@ -6029,7 +6029,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Как в видео"
+            "value": "Исходное"
           }
         },
         "uk": {
@@ -6113,7 +6113,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Подогнать под экран"
+            "value": "Заполнить"
           }
         },
         "uk": {
@@ -6141,7 +6141,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Обрезает черные полосы"
+            "value": "Обрезает края"
           }
         },
         "uk": {
@@ -6197,7 +6197,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Полный экран с игнорированием пропорций"
+            "value": "Искажает пропорции"
           }
         },
         "uk": {
@@ -7784,6 +7784,538 @@
           "stringUnit": {
             "state": "translated",
             "value": "隐藏第二字幕"
+          }
+        }
+      }
+    },
+    "Open a link": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Адкрыць спасылку"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть ссылку"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити посилання"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开链接"
+          }
+        }
+      }
+    },
+    "Watch": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Глядзець"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Смотреть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дивитися"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "观看"
+          }
+        }
+      }
+    },
+    "Built-in": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убудаваная"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Встроенная"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вбудована"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置"
+          }
+        }
+      }
+    },
+    "Find media servers": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Знайсці медыясерверы"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найти медиасерверы"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Знайти медіасервери"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查找媒体服务器"
+          }
+        }
+      }
+    },
+    "Searching…": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пошук…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск…"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пошук…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在搜索…"
+          }
+        }
+      }
+    },
+    "%lld of %lld": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld з %2$lld"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld из %2$lld"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld з %2$lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 个，共 %2$lld 个"
+          }
+        }
+      }
+    },
+    "%@ left": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Засталося %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Осталось %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Залишилося %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剩余 %@"
+          }
+        }
+      }
+    },
+    "Channels: %lld": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Каналаў: %lld"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Каналов: %lld"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Каналів: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "频道：%lld"
+          }
+        }
+      }
+    },
+    "Text edge": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Абводка"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обводка"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обведення"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字边缘"
+          }
+        }
+      }
+    },
+    "Subtitle search": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пошук субтытраў"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск субтитров"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пошук субтитрів"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索字幕"
+          }
+        }
+      }
+    },
+    "Change the title or the languages": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Змяніце назву або мовы"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Измените название или языки"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Змініть назву або мови"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更改标题或语言"
+          }
+        }
+      }
+    },
+    "The video was not found. The link may be out of date.": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відэа не знойдзена. Магчыма, спасылка састарэла."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видео не найдено. Возможно, ссылка устарела."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відео не знайдено. Можливо, посилання застаріло."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到视频，链接可能已失效。"
+          }
+        }
+      }
+    },
+    "The server refused access. The link may be out of date.": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер адмовіў у доступе. Магчыма, спасылка састарэла."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер отказал в доступе. Возможно, ссылка устарела."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер відмовив у доступі. Можливо, посилання застаріло."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器拒绝访问，链接可能已失效。"
+          }
+        }
+      }
+    },
+    "The server cannot give the video now. Try again later.": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер зараз не аддае відэа. Паспрабуйце пазней."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер сейчас не отдаёт видео. Попробуйте позже."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер зараз не віддає відео. Спробуйте пізніше."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器暂时无法提供视频，请稍后再试。"
+          }
+        }
+      }
+    },
+    "The certificate of the server is not trusted": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сертыфікату сервера нельга давяраць"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сертификату сервера нельзя доверять"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сертифікату сервера не можна довіряти"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器证书不受信任"
+          }
+        }
+      }
+    },
+    "No connection to the server": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Няма злучэння з серверам"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет соединения с сервером"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Немає з’єднання із сервером"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接服务器"
+          }
+        }
+      }
+    },
+    "The video is encrypted": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відэа зашыфравана"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видео зашифровано"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відео зашифровано"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频已加密"
+          }
+        }
+      }
+    },
+    "Not enough free space on the device": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На прыладзе не хапае месца"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На устройстве не хватает места"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На пристрої бракує місця"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备空间不足"
+          }
+        }
+      }
+    },
+    "This format is not supported, or the file is damaged": {
+      "localizations": {
+        "be": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фармат не падтрымліваецца або файл пашкоджаны"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Формат не поддерживается или файл повреждён"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Формат не підтримується або файл пошкоджено"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "格式不受支持或文件已损坏"
           }
         }
       }

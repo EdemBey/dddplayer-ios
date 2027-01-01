@@ -75,20 +75,15 @@ struct HomeView: View {
         .alert(errorMessage ?? "", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) { Button("OK", role: .cancel) { errorMessage = nil } }
-        #if os(tvOS)
-        // A sheet is too narrow for the names of the settings
-        .fullScreenCover(isPresented: $showingSettings) { SettingsView().background(.regularMaterial) }
-        #else
-        .sheet(isPresented: $showingSettings) { SettingsView() }
-        #endif
-        .sheet(isPresented: $playlistEditorShown) {
+        .panel(isPresented: $showingSettings) { SettingsView() }
+        .panel(isPresented: $playlistEditorShown) {
             PlaylistEditor(playlist: editingPlaylist) { savedPlaylists = SavedPlaylists.list }
         }
-        .sheet(isPresented: $smbEditorShown) {
+        .panel(isPresented: $smbEditorShown) {
             SmbServerEditor(server: editingSmb) { smbServers = SmbServers.list }
         }
-        .sheet(item: $channels) { selection in
-            ChannelListView(entries: selection.entries) { index in
+        .panel(item: $channels) { selection in
+            ChannelListView(title: selection.title, entries: selection.entries) { index in
                 channels = nil
                 startPlaylist(selection.entries, start: index)
             }
@@ -97,6 +92,113 @@ struct HomeView: View {
         .onAppear { refresh() }
     }
 
+    #if os(tvOS)
+    @State private var askingLink = false
+
+    /// Shelves of cards, as the apps of the system have them.
+    private var menu: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 44) {
+                    HStack {
+                        Text(verbatim: "DDD Player").font(.system(size: 57, weight: .bold))
+                        Spacer()
+                        Button { showingSettings = true } label: { Image(systemName: "gearshape.fill") }
+                            .buttonStyle(TVPlateStyle(isRound: true))
+                            .background(.white.opacity(0.14), in: Circle())
+                            .accessibilityLabel(Text("Settings"))
+                    }
+                    .focusSection()
+                    if !history.isEmpty { historyShelf }
+                    watchShelf
+                    playlistShelf
+                    networkShelf
+                }
+                .padding(.bottom, 60)
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .background(LinearGradient(colors: [Color(red: 0.11, green: 0.12, blue: 0.16), .black], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        }
+        .modifier(HomeAlerts(home: self))
+        .alert("Open a link", isPresented: $askingLink) {
+            TextField("Magnet or video link", text: $link)
+            Button("Play", action: openLink)
+            Button("Cancel", role: .cancel) { link = "" }
+        }
+    }
+
+    private var historyShelf: some View {
+        TVShelf(title: "Continue watching") {
+            ForEach(history, id: \.source) { entry in
+                Button { player.open(entry.source, title: entry.title, file: entry.file) } label: { HistoryCard(entry: entry, poster: HomePosters.poster(for: entry.source)) }
+                    .buttonStyle(.borderless)
+                    .contextMenu {
+                        Button("Remove", systemImage: "trash", role: .destructive) { removeHistory(entry) }
+                        Button("Clear all", systemImage: "trash.fill", role: .destructive) { confirmClearHistory = true }
+                    }
+            }
+        }
+    }
+
+    private var watchShelf: some View {
+        TVShelf(title: "Watch") {
+            if Lampa.isAvailable {
+                TVTile(icon: "film.stack.fill", title: Text(verbatim: "Lampa"), detail: URL(string: effectiveLampaAddress).flatMap { $0.host() }.map { $0 == "127.0.0.1" || $0 == "localhost" ? String(localized: "Built-in") : $0 }, tint: .orange) { lampaIsOpen = true }
+                    .contextMenu {
+                        Button("Change the address", systemImage: "pencil", action: editLampa)
+                        if !lampaAddress.isEmpty { Button("Use the built-in Lampa", systemImage: "house", role: .destructive) { lampaAddress = "" } }
+                    }
+            }
+            TVTile(icon: "link", title: Text("Open a link"), detail: "HTTP · Magnet", tint: .blue) { askingLink = true }
+        }
+    }
+
+    private var playlistShelf: some View {
+        TVShelf(title: "Playlists") {
+            ForEach(savedPlaylists) { playlist in
+                TVTile(icon: "list.and.film", title: Text(verbatim: playlist.name), detail: URL(string: playlist.url)?.host() ?? playlist.url, tint: .purple) { openSavedPlaylist(playlist) }
+                    .contextMenu {
+                        Button("Edit", systemImage: "pencil") { (editingPlaylist, playlistEditorShown) = (playlist, true) }
+                        Button("Delete", systemImage: "trash", role: .destructive) { SavedPlaylists.remove(playlist.id); refresh() }
+                    }
+            }
+            TVTile(icon: "plus", title: Text("Add playlist"), detail: "M3U") { (editingPlaylist, playlistEditorShown) = (nil, true) }
+        }
+    }
+
+    private var networkShelf: some View {
+        TVShelf(title: "Network") {
+            ForEach(smbServers) { server in
+                if let address = SmbLogic.parseAddress(server.address) {
+                    NavigationLink { SmbBrowseView(server: server, address: address, player: player) } label: {
+                        TVTileLabel(icon: "externaldrive.connected.to.line.below.fill", title: Text(verbatim: server.name), detail: "SMB · \(address.host)", tint: .teal)
+                    }
+                    .buttonStyle(.card)
+                    .contextMenu {
+                        Button("Edit", systemImage: "pencil") { (editingSmb, smbEditorShown) = (server, true) }
+                        Button("Delete", systemImage: "trash", role: .destructive) { SmbServers.remove(server.id); refresh() }
+                    }
+                }
+            }
+            ForEach(dlnaServers) { server in
+                NavigationLink { DlnaBrowseView(server: server, objectId: DlnaLogic.rootId, title: server.name, player: player) } label: {
+                    TVTileLabel(icon: "server.rack", title: Text(verbatim: server.name), detail: "DLNA", tint: .green)
+                }
+                .buttonStyle(.card)
+                .contextMenu {
+                    if DlnaServers.saved.contains(where: { $0.location == server.location }) {
+                        Button("Remove", systemImage: "trash", role: .destructive) { DlnaServers.remove(server); refresh() }
+                    }
+                }
+            }
+            TVTile(icon: dlnaSearching ? "ellipsis" : "magnifyingglass", title: Text("Find media servers"),
+                   detail: dlnaSearching ? String(localized: "Searching…") : dlnaSearched && dlnaServers.isEmpty ? String(localized: "No media servers found") : "DLNA") { Task { await searchDlna() } }
+            TVTile(icon: "plus", title: Text("Add server by address"), detail: "DLNA") { (dlnaAddress, addingDlna) = ("", true) }
+            TVTile(icon: "plus", title: Text("Add network folder"), detail: "SMB") { (editingSmb, smbEditorShown) = (nil, true) }
+        }
+    }
+    #else
     private var menu: some View {
         NavigationStack {
             List {
@@ -151,6 +253,18 @@ struct HomeView: View {
                 }
             }
         }
+        .modifier(HomeAlerts(home: self))
+    }
+    #endif
+
+    /// The questions of the start screen, one set for both platforms.
+    private struct HomeAlerts: ViewModifier {
+        let home: HomeView
+        func body(content: Content) -> some View { home.alerts(content) }
+    }
+
+    private func alerts(_ content: some View) -> some View {
+        content
         .alert("Lampa's address", isPresented: $isEditingLampa) {
             TextField(Lampa.defaultAddress, text: $newAddress)
                 .textInputAutocapitalization(.never)
@@ -181,6 +295,7 @@ struct HomeView: View {
 
     // MARK: - Sections
 
+    #if os(iOS)
     private var playlistsSection: some View {
         Section("Playlists") {
             ForEach(savedPlaylists) { playlist in
@@ -301,6 +416,7 @@ struct HomeView: View {
             Text("Continue watching")
         }
     }
+    #endif
 
     // MARK: - Actions
 
@@ -350,7 +466,7 @@ struct HomeView: View {
                 if entries.count == 1 {
                     startPlaylist(entries, start: 0)
                 } else {
-                    channels = ChannelSelection(entries: entries)
+                    channels = ChannelSelection(title: saved.name, entries: entries)
                 }
             } catch {
                 errorMessage = error.localizedDescription
@@ -414,10 +530,12 @@ struct HomeView: View {
 
 struct ChannelSelection: Identifiable {
     let id = UUID()
+    let title: String
     let entries: [M3uItem]
 }
 
 private struct ChannelListView: View {
+    let title: String
     let entries: [M3uItem]
     let onSelect: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -437,13 +555,13 @@ private struct ChannelListView: View {
         NavigationStack {
             List {
                 ForEach(sections, id: \.group) { section in
-                    Section(section.group.isEmpty ? String(localized: "Channels") : section.group) {
+                    Section {
                         ForEach(section.items, id: \.offset) { pair in
                             Button {
                                 onSelect(pair.offset)
                                 dismiss()
                             } label: {
-                                HStack(spacing: 12) {
+                                HStack(spacing: ChannelLogo.size / 3) {
                                     ChannelLogo(url: pair.item.poster)
                                     Text(pair.item.title?.isEmpty == false ? pair.item.title! : HomeLogic.defaultStreamTitle(pair.item.url))
                                         .foregroundStyle(.primary)
@@ -451,18 +569,27 @@ private struct ChannelListView: View {
                                 }
                             }
                         }
+                    } header: {
+                        SectionTitle(title: Text(section.group.isEmpty ? String(localized: "Channels") : section.group))
                     }
                 }
             }
-            .navigationTitle("Playlist")
+            .page(Text(verbatim: title), icon: "list.and.film", detail: Text("Channels: \(entries.count)"))
+            #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
+            #endif
         }
     }
 }
 
 private struct ChannelLogo: View {
+    #if os(tvOS)
+    static let size: CGFloat = 64
+    #else
+    static let size: CGFloat = 40
+    #endif
     let url: URL?
 
     var body: some View {
@@ -471,8 +598,8 @@ private struct ChannelLogo: View {
         } placeholder: {
             Image(systemName: "tv").foregroundStyle(.secondary)
         }
-        .frame(width: 40, height: 40)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .frame(width: Self.size, height: Self.size)
+        .clipShape(RoundedRectangle(cornerRadius: Self.size / 10))
     }
 }
 
@@ -483,18 +610,35 @@ private struct PlaylistEditor: View {
     @State private var url = ""
     @Environment(\.dismiss) private var dismiss
 
+    private var saveButton: some View {
+        Button("Save") {
+            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = playlist?.id ?? UUID().uuidString
+            let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            SavedPlaylists.put(SavedPlaylist(id: id, name: displayName.isEmpty ? HomeLogic.defaultPlaylistName(trimmed) : displayName, url: trimmed))
+            onChange()
+            dismiss()
+        }
+        .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     TextField("Name", text: $name)
+                        .fieldRow()
                     TextField("M3U link", text: $url)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .fieldRow()
                 } footer: {
-                    Text("Name is optional; the host is used when empty")
+                    SectionNote("Name is optional; the host is used when empty")
                 }
+                #if os(tvOS)
+                Section { saveButton }
+                #endif
                 if playlist != nil {
                     Section {
                         Button("Delete", role: .destructive) {
@@ -505,21 +649,13 @@ private struct PlaylistEditor: View {
                     }
                 }
             }
-            .navigationTitle(playlist == nil ? String(localized: "Add playlist") : String(localized: "Playlist"))
+            .page(playlist == nil ? Text("Add playlist") : Text("Playlist"), icon: "list.and.film")
+            #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let id = playlist?.id ?? UUID().uuidString
-                        let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        SavedPlaylists.put(SavedPlaylist(id: id, name: displayName.isEmpty ? HomeLogic.defaultPlaylistName(trimmed) : displayName, url: trimmed))
-                        onChange()
-                        dismiss()
-                    }
-                    .disabled(url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                ToolbarItem(placement: .confirmationAction) { saveButton }
             }
+            #endif
             .onAppear {
                 name = playlist?.name ?? ""
                 url = playlist?.url ?? ""
@@ -539,26 +675,49 @@ private struct SmbServerEditor: View {
     @State private var invalid = false
     @Environment(\.dismiss) private var dismiss
 
+    private var saveButton: some View {
+        Button("Save") {
+            guard SmbLogic.parseAddress(address) != nil else { invalid = true; return }
+            let id = server?.id ?? UUID().uuidString
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let account = SmbLogic.account(user: user, domain: domain)
+            let saved = SmbServer(id: id, name: trimmedName.isEmpty ? address : trimmedName, address: address.trimmingCharacters(in: .whitespacesAndNewlines), user: account.user, domain: account.domain)
+            SmbServers.put(saved, password: password)
+            onChange()
+            dismiss()
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     TextField("Name", text: $name)
+                        .fieldRow()
                     TextField("smb://server/shared_folder", text: $address)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fieldRow()
                     TextField("User (empty for guest, DOMAIN\\user)", text: $user)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fieldRow()
                     TextField("Domain", text: $domain)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fieldRow()
                     SecureField("Password", text: $password)
+                        .fieldRow()
                 } header: {
+                    #if os(iOS)
                     Text("Network folder")
+                    #endif
                 } footer: {
                     if invalid { Text("Enter an address like smb://server/shared_folder").foregroundStyle(.red) }
                 }
+                #if os(tvOS)
+                Section { saveButton }
+                #endif
                 if let server {
                     Section {
                         Button("Delete", role: .destructive) {
@@ -569,22 +728,13 @@ private struct SmbServerEditor: View {
                     }
                 }
             }
-            .navigationTitle(server == nil ? String(localized: "Add network folder") : String(localized: "Network folder"))
+            .page(server == nil ? Text("Add network folder") : Text("Network folder"), icon: "externaldrive.connected.to.line.below.fill")
+            #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        guard SmbLogic.parseAddress(address) != nil else { invalid = true; return }
-                        let id = server?.id ?? UUID().uuidString
-                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let account = SmbLogic.account(user: user, domain: domain)
-                        let saved = SmbServer(id: id, name: trimmedName.isEmpty ? address : trimmedName, address: address.trimmingCharacters(in: .whitespacesAndNewlines), user: account.user, domain: account.domain)
-                        SmbServers.put(saved, password: password)
-                        onChange()
-                        dismiss()
-                    }
-                }
+                ToolbarItem(placement: .confirmationAction) { saveButton }
             }
+            #endif
             .onAppear {
                 if let server {
                     name = server.name
@@ -648,7 +798,7 @@ private struct SmbBrowseView: View {
                 Text("No videos here").foregroundStyle(.secondary)
             }
         }
-        .navigationTitle(address.path.isEmpty ? server.name : address.path.split(separator: "/").last.map(String.init) ?? server.name)
+        .page(Text(verbatim: address.path.split(separator: "/").last.map(String.init) ?? server.name), icon: "externaldrive.connected.to.line.below.fill", detail: Text(verbatim: SmbLogic.format(address)))
         .task(id: address) {
             entries = nil
             error = nil
@@ -724,7 +874,7 @@ private struct DlnaBrowseView: View {
                 Text("No videos here").foregroundStyle(.secondary)
             }
         }
-        .navigationTitle(title)
+        .page(Text(verbatim: title), icon: "server.rack", detail: Text(verbatim: server.name))
         .task(id: objectId) {
             entries = nil
             failed = false
@@ -753,6 +903,7 @@ private struct DlnaBrowseView: View {
     }
 }
 
+#if os(iOS)
 private struct HistoryRow: View {
     let entry: HistoryEntry
     let poster: String?
@@ -784,3 +935,35 @@ private struct HistoryRow: View {
         .accessibilityElement(children: .combine)
     }
 }
+#else
+/// A wide card of "Continue watching": the poster with the progress over it, the name below.
+private struct HistoryCard: View {
+    let entry: HistoryEntry
+    let poster: String?
+
+    var body: some View {
+        let left = entry.duration - (entry.positions[entry.file] ?? 0)
+        ZStack(alignment: .bottomLeading) {
+            LinearGradient(colors: [Color(white: 0.3), Color(white: 0.14)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            if let poster = poster.flatMap(URL.init(string:)) {
+                Color.clear.overlay { AsyncImage(url: poster) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
+            } else {
+                Image(systemName: "play.rectangle.fill").font(.system(size: 72)).foregroundStyle(.white.opacity(0.25)).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 10) {
+                if entry.progress > 0, left > 60 {
+                    Text("\(Duration.seconds(left).formatted(.units(allowed: [.hours, .minutes], width: .narrow))) left").font(.system(size: 23, weight: .semibold)).foregroundStyle(.white)
+                }
+                Capsule().fill(.white.opacity(0.3)).frame(height: 6)
+                    .overlay(alignment: .leading) { GeometryReader { Capsule().fill(.white).frame(width: $0.size.width * entry.progress) } }
+            }
+            .padding(20)
+        }
+        .frame(width: 413, height: 232)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .hoverEffect(.highlight)
+        Text(entry.title).font(.system(size: 27, weight: .medium)).lineLimit(1).frame(width: 413, alignment: .leading)
+    }
+}
+#endif

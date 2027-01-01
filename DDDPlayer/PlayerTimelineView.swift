@@ -21,45 +21,20 @@ struct PlayerTimelineView: View {
     private func fraction(_ seconds: Double) -> Double { duration > 0 ? min(1, max(0, seconds / duration)) : 0 }
 
     var body: some View {
-        HStack(spacing: 16) {
-            Text(Self.format(position)).frame(minWidth: 52, alignment: .leading)
+        #if os(tvOS)
+        // As in the system player: the time goes along under the position, the rest of the video is at the end
+        VStack(spacing: 6) {
+            bar.frame(height: 24)
             GeometryReader { proxy in
-                let width = proxy.size.width
-                let done = fraction(position)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.25)).frame(height: 6)
-                    Capsule().fill(.white.opacity(0.4)).frame(width: width * fraction(clock.bufferedPosition), height: 6)
-                    Capsule().fill(.white).frame(width: width * done, height: 6)
-                    if showsSegments {
-                        ForEach(Array(player.segments.enumerated()), id: \.offset) { _, segment in
-                            Rectangle().fill(Self.color(of: segment.kind))
-                                .frame(width: max(0, width * (fraction(segment.end) - fraction(segment.start))), height: 6)
-                                .offset(x: width * fraction(segment.start))
-                        }
-                    }
-                    ForEach(player.chapters.filter { $0.start > 0 && $0.start < duration }) { chapter in
-                        Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: 14).offset(x: width * fraction(chapter.start) - 1)
-                    }
-                    Circle().fill(focus.wrappedValue == .timeline || isDragging ? .white : .white.opacity(0.95))
-                        .frame(width: thumbSize, height: thumbSize)
-                        .shadow(radius: 2)
-                        .offset(x: width * done - thumbSize / 2)
-                }
-                .frame(height: 6)
-                .frame(maxHeight: .infinity)
-                .overlay(alignment: .topLeading) { preview(width: width, done: done) }
-                .contentShape(Rectangle())
-                #if os(iOS)
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { isDragging = true; onUse(); player.preview(duration * min(1, max(0, $0.location.x / width))) }
-                    .onEnded { isDragging = false; player.seek(to: duration * min(1, max(0, $0.location.x / width))) })
-                #endif
+                Text(Self.format(position)).fixedSize()
+                    .position(x: min(max(proxy.size.width * fraction(position), Double(Self.format(position).count) * 6.5), proxy.size.width - 190), y: 16)
+                Text(duration > 0 ? "−" + Self.format(duration - position) : "--:--").fixedSize()
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .frame(height: 32)
-            Text(duration > 0 ? Self.format(duration) : "--:--").frame(minWidth: 52, alignment: .trailing)
         }
-        .font(.callout.monospacedDigit())
-        #if os(tvOS)
+        .font(.system(size: 25, weight: .medium).monospacedDigit())
         .focusable()
         .focused(focus, equals: .timeline)
         .onTapGesture(perform: onPress)
@@ -69,16 +44,69 @@ struct PlayerTimelineView: View {
             let step = PlayerLogic.seekStep(duration: duration, holdRepeat: hold.press(), press: seekStep)
             player.seek(by: direction == .left ? -step : step)
         }
+        .modifier(TimelineAccessibility(position: position, seek: { player.seek(by: $0 * Double(seekStep) / 1000) }))
+        #else
+        HStack(spacing: 16) {
+            Text(Self.format(position)).frame(minWidth: 52, alignment: .leading)
+            bar.frame(height: 32)
+            Text(duration > 0 ? Self.format(duration) : "--:--").frame(minWidth: 52, alignment: .trailing)
+        }
+        .font(.callout.monospacedDigit())
+        .modifier(TimelineAccessibility(position: position, seek: { player.seek(by: $0 * Double(seekStep) / 1000) }))
         #endif
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Position"))
-        .accessibilityValue(Text(Self.format(position)))
-        .accessibilityAdjustableAction { player.seek(by: ($0 == .increment ? 1 : -1) * Double(seekStep) / 1000) }
+    }
+
+    private var bar: some View {
+        GeometryReader { proxy in
+                let width = proxy.size.width
+                let done = fraction(position)
+                ZStack(alignment: .leading) {
+                    ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.25)).frame(height: barHeight)
+                    Capsule().fill(.white.opacity(0.4)).frame(width: width * fraction(clock.bufferedPosition), height: barHeight)
+                    Capsule().fill(.white).frame(width: width * done, height: barHeight)
+                    if showsSegments {
+                        ForEach(Array(player.segments.enumerated()), id: \.offset) { _, segment in
+                            Rectangle().fill(Self.color(of: segment.kind))
+                                .frame(width: max(0, width * (fraction(segment.end) - fraction(segment.start))), height: barHeight)
+                                .offset(x: width * fraction(segment.start))
+                        }
+                    }
+                    }
+                    .clipShape(Capsule())
+                    ForEach(player.chapters.filter { $0.start > 0 && $0.start < duration }) { chapter in
+                        Capsule().fill(.white.opacity(0.85)).frame(width: 2, height: barHeight + 8).offset(x: width * fraction(chapter.start) - 1)
+                    }
+                    Circle().fill(.white)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .shadow(radius: 2)
+                        .offset(x: width * done - thumbSize / 2)
+                }
+                .frame(height: barHeight)
+                .frame(maxHeight: .infinity)
+                .overlay(alignment: .topLeading) { preview(width: width, done: done) }
+                .contentShape(Rectangle())
+                #if os(iOS)
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { isDragging = true; onUse(); player.preview(duration * min(1, max(0, $0.location.x / width))) }
+                    .onEnded { isDragging = false; player.seek(to: duration * min(1, max(0, $0.location.x / width))) })
+                #endif
+            }
+    }
+
+    private var isActive: Bool { focus.wrappedValue == .timeline || isDragging }
+
+    private var barHeight: CGFloat {
+        #if os(tvOS)
+        isActive ? 14 : 8
+        #else
+        6
+        #endif
     }
 
     private var thumbSize: CGFloat {
         #if os(tvOS)
-        focus.wrappedValue == .timeline ? 30 : 20
+        isActive ? 28 : 0
         #else
         isDragging ? 24 : 16
         #endif
@@ -110,6 +138,19 @@ struct PlayerTimelineView: View {
             Color(red: 0.56, green: 0.14, blue: 0.67).opacity(0.63),
         ]
         return palette[min(max(Settings.int(key), 0), palette.count - 1)]
+    }
+}
+
+private struct TimelineAccessibility: ViewModifier {
+    let position: Double
+    let seek: (Double) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Position"))
+            .accessibilityValue(Text(PlayerTimelineView.format(position)))
+            .accessibilityAdjustableAction { seek($0 == .increment ? 1 : -1) }
     }
 }
 

@@ -208,8 +208,8 @@ final class Player: ObservableObject {
         }
     }
 
-    /// The links of the playing video in other qualities.
-    var qualities: [Playlist.Quality] { item?.qualities ?? [] }
+    /// The links of the playing video in other qualities, the highest first.
+    var qualities: [Playlist.Quality] { PlayerLogic.sorted(item?.qualities ?? []) }
     var item: Playlist.Item? { session.flatMap { $0.playlist?.items.indices.contains($0.file) == true ? $0.playlist?.items[$0.file] : nil } }
 
     /// By the user: the next videos of the playlist get this quality too.
@@ -229,9 +229,9 @@ final class Player: ObservableObject {
 
     /// The next quality below the one playing, when the list has it.
     private var lowerQuality: Playlist.Quality? {
-        guard let item, item.qualities.count > 1,
-              let at = item.qualities.firstIndex(where: { $0.url == item.url }), at + 1 < item.qualities.count else { return nil }
-        return item.qualities[at + 1]
+        let list = qualities
+        guard let at = list.firstIndex(where: { $0.url == item?.url }), at + 1 < list.count else { return nil }
+        return list[at + 1]
     }
 
     func retry() {
@@ -298,7 +298,7 @@ final class Player: ObservableObject {
                 if Task.isCancelled || error is CancellationError { return }
                 // The engine throws before its new state gets to `changed(to:)`
                 if case .error = engine.state, recover() { return }
-                fail(session?.torrent?.error ?? engine.errorInfo?.message ?? error.localizedDescription)
+                fail(session?.torrent?.error ?? engine.errorInfo.map(PlayerLogic.text(of:)) ?? error.localizedDescription)
             }
         }
     }
@@ -927,7 +927,7 @@ final class Player: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = true
         case .paused: UIApplication.shared.isIdleTimerDisabled = false
         case .error:
-            if failure == nil, !recover() { fail(session?.torrent?.error ?? engine.errorInfo?.message) }
+            if failure == nil, !recover() { fail(session?.torrent?.error ?? engine.errorInfo.map(PlayerLogic.text(of:))) }
         case .ended:
             // A channel has no end: the connection is gone
             if engine.isLive || (item?.isLive == true && engine.duration <= 0) { return fail(nil) }

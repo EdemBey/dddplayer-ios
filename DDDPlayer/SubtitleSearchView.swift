@@ -14,7 +14,7 @@ struct SubtitleSearchView: View {
         NavigationStack {
             List {
                 Section {
-                    TextField("Search title", text: $title).onSubmit { Task { await search() } }
+                    TextField("Search title", text: $title).onSubmit { Task { await search() } }.fieldRow()
                     NavigationLink {
                         LanguagesList(languages: $languages)
                     } label: {
@@ -23,9 +23,18 @@ struct SubtitleSearchView: View {
                     Button("Search") { Task { await search() } }.disabled(isBusy)
                 }
                 if isBusy { ProgressView().frame(maxWidth: .infinity) }
-                if let message { Section { Text(message) } }
-                if let result {
-                    Section(result.title) {
+                if let message {
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(message)
+                            if result?.hits.isEmpty == true, result?.keyRejected != true { Text("Change the title or the languages").font(.footnote) }
+                        }
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                    }
+                }
+                if let result, !result.hits.isEmpty {
+                    Section {
                         ForEach(result.hits) { hit in
                             Button { Task { await add(hit) } } label: {
                                 VStack(alignment: .leading) {
@@ -37,11 +46,13 @@ struct SubtitleSearchView: View {
                             }
                             .disabled(isBusy)
                         }
-                    }
+                    } header: { SectionTitle(title: Text(verbatim: result.title)) }
                 }
             }
-            .navigationTitle("Find subtitles…")
+            .page(Text("Subtitle search"), icon: "captions.bubble.fill", detail: player.session.map { Text(verbatim: $0.title) })
+            #if os(iOS)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            #endif
         }
         .task {
             title = player.subtitleSearchTitle
@@ -98,6 +109,6 @@ private struct LanguagesList: View {
                 }
             }
         }
-        .navigationTitle("Subtitle languages")
+        .page(Text("Subtitle languages"), icon: "character.bubble.fill")
     }
 }

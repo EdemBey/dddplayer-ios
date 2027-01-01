@@ -22,6 +22,13 @@ struct PlayerMenuView: View {
     let onGlobalSettings: () -> Void
 
     @State private var path: [PlayerMenuPage]
+    #if os(tvOS)
+    @FocusState private var focused: AnyHashable?
+    /// The row the remote goes to; a long page scrolls there first, its other rows do not exist.
+    @State private var target: AnyHashable?
+    #else
+    private let target: AnyHashable? = nil
+    #endif
     @AppStorage(Settings.Key.showPlaylistIndex.rawValue) private var showsIndex = true
 
     init(first: PlayerMenuPage, player: Player, engine: AetherEngine, picture: Binding<PictureSettings>, pipIsPossible: Bool,
@@ -40,15 +47,61 @@ struct PlayerMenuView: View {
         _path = State(initialValue: first == .main ? [] : [first])
     }
 
+    #if os(tvOS)
+    /// A plate over the picture, as the menus of the system player. Back goes to the page before, then closes it.
+    var body: some View {
+        let current = path.last ?? .main
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title(of: current)).font(.system(size: 25, weight: .semibold)).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 24)
+            page(current)
+        }
+        .padding(.vertical, 24)
+        .padding(.horizontal, 16)
+        .frame(width: 640)
+        .foregroundStyle(.white)
+        .tvGlass(RoundedRectangle(cornerRadius: 40, style: .continuous))
+        .focusSection()
+        .onAppear { focus(selected(on: current)) }
+        .onExitCommand {
+            let left = path.popLast()
+            if left == nil || (path.isEmpty && first != .main) { return close() }
+            focus(left.map { AnyHashable($0) })
+        }
+    }
+
+    private func focus(_ row: AnyHashable?) {
+        target = row
+        Task {
+            // The rows of the page are not there yet
+            try? await Task.sleep(for: .milliseconds(80))
+            focused = row
+        }
+    }
+
+    /// The chosen row of a page; the remote starts from it.
+    private func selected(on page: PlayerMenuPage) -> AnyHashable? {
+        switch page {
+        case .main: engine.audioTracks.count > 1 || player.voiceovers.count > 1 ? PlayerMenuPage.audio : PlayerMenuPage.subtitles
+        case .speed: PlayerLogic.speeds.first { abs($0 - engine.playbackRate) < 0.001 }.map { AnyHashable($0) } ?? AnyHashable(PlayerMenuPage.customSpeed)
+        case .audio: player.voiceovers.count > 1 ? player.voiceover.map { AnyHashable($0) } : engine.activeAudioTrackIndex.map { AnyHashable($0) }
+        case .subtitles: engine.isSubtitleActive ? engine.activeSubtitleTrackIndex.map { AnyHashable($0) } : AnyHashable(-1)
+        case .quality: player.item?.url
+        case .scale: picture.resize == .scale ? AnyHashable(PlayerMenuPage.zoom) : AnyHashable(picture.resize)
+        case .aspect: picture.aspect
+        case .playlist: player.session?.file
+        case .chapters: (player.chapters.last { $0.start <= engine.clock.currentTime } ?? player.chapters.first)?.id
+        case .customSpeed, .audioDelay, .subtitleDelay, .zoom: nil
+        }
+    }
+    #else
     var body: some View {
         NavigationStack(path: $path) {
             page(.main)
                 .navigationDestination(for: PlayerMenuPage.self) { page($0) }
         }
-        #if os(iOS)
         .presentationDetents([.medium, .large])
-        #endif
     }
+    #endif
 
     // MARK: - Pages
 
@@ -70,8 +123,8 @@ struct PlayerMenuView: View {
             case .chapters: chapters
             }
         }
-        .navigationTitle(title(of: page))
         #if os(iOS)
+        .navigationTitle(title(of: page))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if page == .main { ToolbarItem(placement: .confirmationAction) { Button("Done", action: close) } } }
         #endif
@@ -94,7 +147,7 @@ struct PlayerMenuView: View {
     }
 
     private var main: some View {
-        List {
+        MenuList(selected: target) {
             Section {
                 if engine.audioTracks.count > 1 || player.voiceovers.count > 1 {
                     link(.audio, "Audio", detail: engine.audioTracks.first { $0.id == engine.activeAudioTrackIndex }.map(player.audioName))
@@ -114,7 +167,11 @@ struct PlayerMenuView: View {
             }
             #endif
             Section {
+                #if os(tvOS)
+                Button("Global settings", action: onGlobalSettings).menuRow()
+                #else
                 Button { onGlobalSettings() } label: { Label("Global settings", systemImage: "gearshape") }
+                #endif
             }
         }
         .foregroundStyle(.primary)
@@ -122,9 +179,9 @@ struct PlayerMenuView: View {
 
     private var speed: some View {
         let defaultSpeed = Float(Settings.double(.defaultSpeed))
-        return List {
+        return MenuList(selected: target) {
             ForEach(PlayerLogic.speeds, id: \.self) { value in
-                row(PlayerLogic.speedText(value), detail: abs(defaultSpeed - value) < 0.001 ? String(localized: "Default") : nil,
+                row(PlayerLogic.speedText(value), detail: abs(defaultSpeed - value) < 0.001 ? String(localized: "Default") : nil, id: value,
                     isOn: abs(engine.playbackRate - value) < 0.001) {
                     player.setSpeed(value)
                     close()
@@ -139,14 +196,14 @@ struct PlayerMenuView: View {
     }
 
     private var audio: some View {
-        List {
+        MenuList(selected: target) {
             if player.voiceovers.count > 1 {
                 ForEach(player.voiceovers) { voiceover in
-                    row(voiceover.name, isOn: voiceover.id == player.voiceover) { player.select(voiceover); close() }
+                    row(voiceover.name, id: voiceover.id, isOn: voiceover.id == player.voiceover) { player.select(voiceover); close() }
                 }
             } else {
                 ForEach(engine.audioTracks) { track in
-                    row(player.audioName(track), isOn: track.id == engine.activeAudioTrackIndex) { player.selectAudio(track.id); close() }
+                    row(player.audioName(track), id: track.id, isOn: track.id == engine.activeAudioTrackIndex) { player.selectAudio(track.id); close() }
                 }
                 link(.audioDelay, "Audio delay", detail: PlayerLogic.delayText(player.audioDelay))
             }
@@ -154,10 +211,10 @@ struct PlayerMenuView: View {
     }
 
     private var subtitles: some View {
-        List {
-            row(String(localized: "Off"), isOn: !engine.isSubtitleActive) { player.selectSubtitles(nil); close() }
+        MenuList(selected: target) {
+            row(String(localized: "Off"), id: -1, isOn: !engine.isSubtitleActive) { player.selectSubtitles(nil); close() }
             ForEach(engine.subtitleTracks) { track in
-                row(PlayerLogic.trackName(track), isOn: engine.isSubtitleActive && track.id == engine.activeSubtitleTrackIndex) {
+                row(PlayerLogic.trackParts(track).title, detail: PlayerLogic.trackParts(track).detail, id: track.id, isOn: engine.isSubtitleActive && track.id == engine.activeSubtitleTrackIndex) {
                     player.selectSubtitles(track.id)
                     close()
                 }
@@ -168,7 +225,7 @@ struct PlayerMenuView: View {
                 }
             }
             Section {
-                Button(action: onFindSubtitles) { Label("Find subtitles…", systemImage: "magnifyingglass") }
+                Button(action: onFindSubtitles) { Label("Find subtitles…", systemImage: "magnifyingglass") }.menuRow()
                 link(.subtitleDelay, "Subtitle delay", detail: PlayerLogic.delayText(player.subtitleDelay))
             }
         }
@@ -176,58 +233,70 @@ struct PlayerMenuView: View {
     }
 
     private var quality: some View {
-        List(player.qualities, id: \.name) { quality in
-            row(quality.name, isOn: quality.url == player.item?.url) { player.select(quality); close() }
+        MenuList(selected: target) {
+            ForEach(player.qualities, id: \.url) { quality in row(quality.name, id: quality.url, isOn: quality.url == player.item?.url) { player.select(quality); close() } }
         }
     }
 
     private var scale: some View {
-        List {
+        MenuList(selected: target) {
             Section {
-                row(String(localized: "Fit"), detail: String(localized: "Default"), isOn: picture.resize == .fit) { picture.choose(.fit); close() }
-                row(String(localized: "Zoom to fill"), detail: String(localized: "Crops black bars"), isOn: picture.resize == .crop) { picture.choose(.crop); close() }
+                row(String(localized: "Fit"), detail: String(localized: "Default"), id: PictureSettings.Resize.fit, isOn: picture.resize == .fit) { picture.choose(.fit); close() }
+                row(String(localized: "Zoom to fill"), detail: String(localized: "Crops black bars"), id: PictureSettings.Resize.crop, isOn: picture.resize == .crop) { picture.choose(.crop); close() }
                 link(.zoom, "Scale up", detail: picture.resize == .scale ? "\(picture.zoom)%" : nil, isOn: picture.resize == .scale) { picture.setZoom(picture.zoom) }
-                row(String(localized: "Stretch"), detail: String(localized: "Full screen (ignores aspect ratio)"), isOn: picture.resize == .stretch) { picture.choose(.stretch); close() }
+                row(String(localized: "Stretch"), detail: String(localized: "Full screen (ignores aspect ratio)"), id: PictureSettings.Resize.stretch, isOn: picture.resize == .stretch) { picture.choose(.stretch); close() }
             }
             Section { link(.aspect, "Aspect ratio", detail: picture.aspect.label ?? String(localized: "Original")) }
         }
     }
 
     private var aspect: some View {
-        List(PictureSettings.Aspect.allCases, id: \.self) { aspect in
-            row(aspect.label ?? String(localized: "Original"), isOn: picture.aspect == aspect) { picture.aspect = aspect; close() }
+        MenuList(selected: target) {
+            ForEach(PictureSettings.Aspect.allCases, id: \.self) { aspect in row(aspect.label ?? String(localized: "Original"), id: aspect, isOn: picture.aspect == aspect) { picture.aspect = aspect; close() } }
         }
     }
 
     private var playlist: some View {
-        ScrollViewReader { proxy in
-            List(player.session?.episodes ?? []) { episode in
-                let number = (player.session?.episodes.firstIndex(of: episode) ?? 0) + 1
-                row(showsIndex ? "\(number). \(episode.title)" : episode.title, isOn: episode.id == player.session?.file) { player.play(episode); close() }
-                    .id(episode.id)
+        MenuList(selected: target ?? player.session.map { AnyHashable($0.file) }) {
+            ForEach(Array((player.session?.episodes ?? []).enumerated()), id: \.element.id) { index, episode in
+                row(showsIndex ? "\(index + 1). \(episode.title)" : episode.title, id: episode.id, isOn: episode.id == player.session?.file) { player.play(episode); close() }
             }
-            .onAppear { if let file = player.session?.file { proxy.scrollTo(file, anchor: .center) } }
         }
     }
 
     private var chapters: some View {
-        List(player.chapters) { chapter in
-            row(chapter.title, detail: PlayerTimelineView.format(chapter.start), isOn: false) { player.seek(to: chapter.start); close() }
+        let current = (player.chapters.last { $0.start <= engine.clock.currentTime } ?? player.chapters.first)?.id
+        return MenuList(selected: target) {
+            ForEach(player.chapters) { chapter in
+                row(chapter.title, detail: PlayerTimelineView.format(chapter.start), id: chapter.id, isOn: chapter.id == current) { player.seek(to: chapter.start); close() }
+            }
         }
     }
 
     // MARK: - Rows
 
-    private func row(_ title: String, detail: String? = nil, isOn: Bool, action: @escaping () -> Void) -> some View {
+    #if os(tvOS)
+    private static let rowSpacing: CGFloat = 18
+    #else
+    private static let rowSpacing: CGFloat = 8
+    #endif
+
+    private func row(_ title: String, detail: String? = nil, id: some Hashable, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
-                Text(verbatim: title)
-                Spacer()
-                if let detail { Text(verbatim: detail).foregroundStyle(.secondary) }
+            HStack(spacing: Self.rowSpacing) {
+                Text(verbatim: title).menuText(lines: 2)
+                Spacer(minLength: 0)
+                if let detail { Text(verbatim: detail).foregroundStyle(.secondary).menuText(lines: 1, priority: 0) }
                 if isOn { Image(systemName: "checkmark") }
             }
         }
+        #if os(tvOS)
+        .buttonStyle(TVRowStyle())
+        .focused($focused, equals: AnyHashable(id))
+        .id(AnyHashable(id))
+        #else
         .foregroundStyle(.primary)
+        #endif
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
@@ -236,16 +305,83 @@ struct PlayerMenuView: View {
         Button {
             onOpen?()
             path.append(page)
+            #if os(tvOS)
+            focus(selected(on: page))
+            #endif
         } label: {
-            HStack {
-                Text(title)
-                Spacer()
-                if let detail { Text(verbatim: detail).foregroundStyle(.secondary) }
+            HStack(spacing: Self.rowSpacing) {
+                Text(title).menuText(lines: 1)
+                Spacer(minLength: 0)
+                if let detail { Text(verbatim: detail).foregroundStyle(.secondary).menuText(lines: 1, priority: 0) }
                 if isOn { Image(systemName: "checkmark") }
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
             }
         }
+        #if os(tvOS)
+        .buttonStyle(TVRowStyle())
+        .focused($focused, equals: AnyHashable(page))
+        .id(AnyHashable(page))
+        #else
         .foregroundStyle(.primary)
+        #endif
+    }
+}
+
+/// The rows of a page: a list on the phone, on Apple TV a stack as high as its rows.
+private struct MenuList<Content: View>: View {
+    /// The row of a long list to begin from.
+    var selected: AnyHashable?
+    @ViewBuilder let content: Content
+    #if os(tvOS)
+    /// With the half of a row: it shows that there are more.
+    private static var maxHeight: CGFloat { 620 }
+    @State private var isLong = false
+    #endif
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            #if os(tvOS)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) { content }
+                    .background(GeometryReader { proxy in Color.clear.onChange(of: proxy.size.height, initial: true) { isLong = $1 > Self.maxHeight } })
+            }
+            .contentMargins(.vertical, isLong ? 24 : 0, for: .scrollContent)
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [isLong ? .clear : .black, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                    Color.black
+                    LinearGradient(colors: [.black, isLong ? .clear : .black], startPoint: .top, endPoint: .bottom).frame(height: 48)
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: Self.maxHeight)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: selected, initial: true) { if let selected { proxy.scrollTo(selected, anchor: .center) } }
+            #else
+            List { content }
+                .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
+            #endif
+        }
+    }
+}
+
+private extension View {
+    /// The phone shows a name whole, as high as it is.
+    @ViewBuilder func menuText(lines: Int, priority: Double = 1) -> some View {
+        #if os(tvOS)
+        lineLimit(lines).layoutPriority(priority)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func menuRow() -> some View {
+        #if os(tvOS)
+        buttonStyle(TVRowStyle())
+        #else
+        self
+        #endif
     }
 }
 
@@ -262,12 +398,32 @@ private struct LevelControl: View {
     let text: String
     let onCommit: () -> Void
 
+    #if os(tvOS)
+    @State private var hold = PlayerLogic.HoldCounter()
+
+    /// One row: left and right change the value, a held key goes faster.
+    var body: some View {
+        Button {} label: {
+            HStack {
+                Image(systemName: "minus")
+                Text(verbatim: text).monospacedDigit().frame(maxWidth: .infinity)
+                Image(systemName: "plus")
+            }
+        }
+        .buttonStyle(TVRowStyle())
+        .onMoveCommand { direction in
+            guard direction == .left || direction == .right else { return }
+            let delta = (hold.press() > 5 ? bigStep : step) * (direction == .left ? -1 : 1)
+            value = min(max(((value + delta) / step).rounded() * step, limit.lowerBound), limit.upperBound)
+            onCommit()
+        }
+        .accessibilityAdjustableAction { value = min(max(value + ($0 == .increment ? step : -step), limit.lowerBound), limit.upperBound); onCommit() }
+    }
+    #else
     var body: some View {
         VStack(spacing: 24) {
             Text(verbatim: text).font(.largeTitle.monospacedDigit().bold())
-            #if os(iOS)
             Slider(value: $value, in: scale, step: step, onEditingChanged: { if !$0 { onCommit() } })
-            #endif
             HStack(spacing: 12) {
                 button("backward.fill", -bigStep, label: "Much less")
                 button("minus", -step, label: "Less")
@@ -286,6 +442,7 @@ private struct LevelControl: View {
             onCommit()
         } label: { Label(label, systemImage: icon).labelStyle(.iconOnly).frame(minWidth: 44) }
     }
+    #endif
 }
 
 private struct CustomSpeedPage: View {
@@ -322,8 +479,12 @@ private struct DelayPage: View {
         VStack {
             LevelControl(value: $value, scale: scale, limit: -limit...limit, step: PlayerLogic.delayStep, bigStep: 1,
                          text: PlayerLogic.delayText(value)) {}
+            #if os(tvOS)
+            Button("Reset") { value = 0 }.menuRow()
+            #else
             Button("Reset") { value = 0 }.buttonStyle(.bordered)
             Spacer()
+            #endif
         }
     }
 }

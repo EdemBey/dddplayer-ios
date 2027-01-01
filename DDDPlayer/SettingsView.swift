@@ -2,6 +2,34 @@ import SwiftUI
 
 private enum SettingsCategory: String, Hashable {
     case playback, interface, video, audio, subtitles, segments, controls, application, subtitleStyle
+
+    var icon: String {
+        switch self {
+        case .playback: "play.circle.fill"
+        case .interface: "rectangle.on.rectangle"
+        case .video: "film.fill"
+        case .audio: "speaker.wave.2.fill"
+        case .subtitles: "captions.bubble.fill"
+        case .subtitleStyle: "textformat"
+        case .segments: "forward.end.fill"
+        case .controls: "av.remote.fill"
+        case .application: "info.circle.fill"
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .playback: "Playback"
+        case .interface: "Interface"
+        case .video: "Video"
+        case .audio: "Audio"
+        case .subtitles: "Subtitles"
+        case .subtitleStyle: "Subtitle style"
+        case .segments: "Segments"
+        case .controls: "Controls"
+        case .application: "Application"
+        }
+    }
 }
 
 /// The global settings screen.
@@ -9,22 +37,37 @@ struct SettingsView: View {
     @State private var path: [SettingsCategory] = []
     @Environment(\.dismiss) private var dismiss
 
+    private func link(_ category: SettingsCategory, _ icon: String) -> some View {
+        NavigationLink(value: category) {
+            #if os(tvOS)
+            HStack(spacing: 24) {
+                Image(systemName: category.icon).frame(width: 52)
+                Text(category.title)
+            }
+            #else
+            Label(category.title, systemImage: icon)
+            #endif
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 Section {
-                    NavigationLink(value: SettingsCategory.playback) { Label("Playback", systemImage: "play.circle") }
-                    NavigationLink(value: SettingsCategory.interface) { Label("Interface", systemImage: "rectangle.on.rectangle") }
-                    NavigationLink(value: SettingsCategory.video) { Label("Video", systemImage: "film") }
-                    NavigationLink(value: SettingsCategory.audio) { Label("Audio", systemImage: "speaker.wave.2") }
-                    NavigationLink(value: SettingsCategory.subtitles) { Label("Subtitles", systemImage: "captions.bubble") }
-                    NavigationLink(value: SettingsCategory.segments) { Label("Segments", systemImage: "forward.end") }
-                    NavigationLink(value: SettingsCategory.controls) { Label("Controls", systemImage: "av.remote") }
-                    NavigationLink(value: SettingsCategory.application) { Label("Application", systemImage: "info.circle") }
+                    link(.playback, "play.circle")
+                    link(.interface, "rectangle.on.rectangle")
+                    link(.video, "film")
+                    link(.audio, "speaker.wave.2")
+                    link(.subtitles, "captions.bubble")
+                    link(.segments, "forward.end")
+                    link(.controls, "av.remote")
+                    link(.application, "info.circle")
                 }
             }
-            .navigationTitle("Global settings")
-            #if os(iOS)
+            #if os(tvOS)
+            .page(Text("Settings"), icon: "gearshape.fill")
+            #else
+            .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             #endif
             .navigationDestination(for: SettingsCategory.self) { category in
@@ -61,11 +104,36 @@ extension Settings {
 
 // MARK: - Shared rows
 
+private struct SettingsIconKey: EnvironmentKey { static let defaultValue = "gearshape.fill" }
+
+private extension EnvironmentValues {
+    /// Of the page, for the pages its rows open.
+    var settingsIcon: String {
+        get { self[SettingsIconKey.self] }
+        set { self[SettingsIconKey.self] = newValue }
+    }
+}
+
+private extension View {
+    func page(_ category: SettingsCategory) -> some View {
+        page(Text(category.title), icon: category.icon).environment(\.settingsIcon, category.icon)
+    }
+}
+
 private struct ChoiceRow<Value: Hashable>: View {
     let title: LocalizedStringKey
     let options: [(String, Value)]
     @Binding var value: Value
 
+    #if os(tvOS)
+    @Environment(\.settingsIcon) private var icon
+
+    var body: some View {
+        NavigationLink { ChoiceList(title: title, icon: icon, options: options, value: $value) } label: {
+            LabeledContent { Text(LocalizedStringKey(options.first { $0.1 == value }?.0 ?? "—")) } label: { Text(title) }
+        }
+    }
+    #else
     var body: some View {
         Picker(title, selection: $value) {
             ForEach(options.indices, id: \.self) { index in
@@ -73,7 +141,45 @@ private struct ChoiceRow<Value: Hashable>: View {
             }
         }
     }
+    #endif
 }
+
+#if os(tvOS)
+/// The choices of a row, with a tick at the current one; choosing goes back.
+private struct ChoiceList<Value: Hashable>: View {
+    let title: LocalizedStringKey
+    let icon: String
+    let options: [(String, Value)]
+    @Binding var value: Value
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Int?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                ForEach(options.indices, id: \.self) { index in
+                    Button { value = options[index].1; dismiss() } label: {
+                        HStack {
+                            Text(LocalizedStringKey(options[index].0))
+                            Spacer()
+                            if options[index].1 == value { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .focused($focused, equals: index)
+                    .accessibilityAddTraits(options[index].1 == value ? .isSelected : [])
+                }
+            }
+            .task {
+                guard let index = options.firstIndex(where: { $0.1 == value }) else { return }
+                proxy.scrollTo(index, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(100))
+                focused = index
+            }
+        }
+        .page(Text(title), icon: icon)
+    }
+}
+#endif
 
 private struct ToggleRow: View {
     let title: LocalizedStringKey
@@ -95,7 +201,17 @@ private struct MultiChoiceList: View {
     let title: LocalizedStringKey
     let options: [(String, String)]
     @Binding var value: String
-    @Environment(\.dismiss) private var dismiss
+    /// The value lists what is off: a tick is for the rest.
+    var isInverted = false
+
+    private var checkmark: some View {
+        #if os(tvOS)
+        // The focused row is white
+        Image(systemName: "checkmark")
+        #else
+        Image(systemName: "checkmark").foregroundStyle(.tint)
+        #endif
+    }
 
     private var selected: Set<String> {
         Set(value.split(separator: ",").map(String.init).filter { !$0.isEmpty })
@@ -114,24 +230,33 @@ private struct MultiChoiceList: View {
                     HStack {
                         Text(LocalizedStringKey(label)).foregroundStyle(.primary)
                         Spacer()
-                        if selected.contains(key) { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        if selected.contains(key) != isInverted { checkmark }
                     }
                 }
             }
         }
-        .navigationTitle(title)
+        .page(Text(title), icon: "checklist")
     }
 }
 
-private let hideableButtons: [(String, String)] = [
-    ("Speed", "speed"), ("Zoom", "resize"), ("Picture-in-picture", "pip"),
-    ("Quality", "quality"), ("Audio", "audio"), ("Subtitles", "subtitles"),
-    ("Rotate", "rotate"), ("Previous chapter", "chapter_prev"), ("Next chapter", "chapter_next"),
-]
+private let hideableButtons: [(String, String)] = {
+    let all = [
+        ("Speed", "speed"), ("Zoom", "resize"), ("Picture-in-picture", "pip"),
+        ("Quality", "quality"), ("Audio", "audio"), ("Subtitles", "subtitles"),
+        ("Rotate", "rotate"), ("Previous chapter", "chapter_prev"), ("Next chapter", "chapter_next"),
+    ]
+    #if os(tvOS)
+    return all.filter { !["pip", "rotate"].contains($0.1) }
+    #else
+    return all
+    #endif
+}()
 
+#if os(iOS)
 private let portraitButtons: [(String, String)] = Array(hideableButtons.prefix(6)) + [
     ("Rotate", "rotate"), ("Playlist", "playlist"),
 ]
+#endif
 
 private let playbackSpeeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0]
 
@@ -170,17 +295,19 @@ private struct PlaybackSettings: View {
                 ], value: $resumeMode)
                 ChoiceRow(title: "Seek step", options: seekSteps.map { (seconds(Double($0) / 1000), $0) }, value: $seekStep)
                 ToggleRow(title: "Preview while seeking", detail: "Shows a film strip of frames around the moment you seek to", value: $seekPreview)
-            } header: { Text("Playback") }
+            } header: {
+                #if os(iOS)
+                Text("Playback")
+                #endif
+            }
             Section {
-                Picker("Default speed", selection: $defaultSpeed) {
-                    ForEach(speedOptions, id: \.self) { speed in Text(speedLabel(speed)).tag(speed) }
-                }
+                ChoiceRow(title: "Default speed", options: speedOptions.map { (speedLabel($0), $0) }, value: $defaultSpeed)
                 customSpeedRow
             } footer: {
-                Text("Playback starts at this speed; live streams always play at 1.00x.")
+                SectionNote("Playback starts at this speed; live streams always play at 1.00x.")
             }
         }
-        .navigationTitle("Playback")
+        .page(.playback)
     }
 
     private var speedOptions: [Double] {
@@ -226,24 +353,28 @@ private struct InterfaceSettings: View {
                     ("Off", -1), ("0%", 0), ("20%", 20), ("40%", 40), ("60%", 60), ("80%", 80),
                 ], value: $clockTransparency)
                 pauseDimRow
-            } header: { Text("On screen") }
+            } header: { SectionTitle(title: Text("On screen")) }
             Section {
                 NavigationLink {
-                    MultiChoiceList(title: "Control bar buttons", options: hideableButtons, value: $hiddenButtons)
+                    MultiChoiceList(title: "Control bar buttons", options: hideableButtons, value: $hiddenButtons, isInverted: true)
                 } label: {
                     let hidden = Set(hiddenButtons.split(separator: ",").map(String.init))
                     LabeledContent("Control bar buttons", value: "\(hideableButtons.filter { !hidden.contains($0.1) }.count)/\(hideableButtons.count)")
                 }
+                #if os(iOS)
                 NavigationLink {
                     MultiChoiceList(title: "Portrait panel buttons", options: portraitButtons, value: $portraitButtonsValue)
                 } label: {
                     LabeledContent("Portrait panel buttons", value: portraitButtonsValue.isEmpty ? "—" : "\(portraitButtonsValue.split(separator: ",").count)")
                 }
+                #endif
             } footer: {
-                Text("Buttons next to playback in portrait on a phone; the rest are in the ⚙ menu")
+                #if os(iOS)
+                SectionNote("Buttons next to playback in portrait on a phone; the rest are in the ⚙ menu")
+                #endif
             }
         }
-        .navigationTitle("Interface")
+        .page(.interface)
     }
 
     @ViewBuilder private var pauseDimRow: some View {
@@ -279,7 +410,7 @@ private struct VideoSettings: View {
                 ToggleRow(title: "Remember zoom", detail: "Apply the last selected zoom mode to all videos", value: $rememberZoom)
             }
         }
-        .navigationTitle("Video")
+        .page(.video)
     }
 
     @ViewBuilder private var zoomScaleRow: some View {
@@ -324,10 +455,10 @@ private struct AudioSettings: View {
                 ], value: $audioMemory)
                 ChoiceRow(title: "Default audio track", options: trackLanguages, value: $audioLanguage)
             } footer: {
-                Text("Preferred track when starting a video")
+                SectionNote("Preferred track when starting a video")
             }
         }
-        .navigationTitle("Audio")
+        .page(.audio)
     }
 }
 
@@ -348,12 +479,12 @@ private struct SubtitleSettingsView: View {
                     ("Player default", 0), ("Off", 1), ("Forced only", 2), ("Full", 3),
                 ], value: $subtitleAuto)
             } footer: {
-                Text("Subtitles saved for the video and a manual choice take priority")
+                SectionNote("Subtitles saved for the video and a manual choice take priority")
             }
             Section {
                 NavigationLink("Subtitle style", value: SettingsCategory.subtitleStyle)
             } footer: {
-                Text("Font, size, colors, background and outline with preview")
+                SectionNote("Font, size, colors, background and outline with preview")
             }
             Section {
                 NavigationLink {
@@ -367,10 +498,10 @@ private struct SubtitleSettingsView: View {
                     LabeledContent("Subtitle languages", value: count == 0 ? String(localized: "Not set") : "\(count)")
                 }
             } footer: {
-                Text("Languages ticked in Find subtitles; when not set, preferred and system languages plus English")
+                SectionNote("Languages ticked in Find subtitles; when not set, preferred and system languages plus English")
             }
         }
-        .navigationTitle("Subtitles")
+        .page(.subtitles)
     }
 }
 
@@ -405,7 +536,13 @@ private struct SubtitleStyleView: View {
                     font: font, sizePercent: size, textColor: textColor, background: background,
                     edge: edge, edgeColor: edgeColor, bottomPercent: bottom
                 )
+                #if os(tvOS)
+                .frame(height: 260)
+                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .listRowBackground(Color.clear)
+                #else
                 .frame(height: 180)
+                #endif
                 .listRowInsets(EdgeInsets())
             }
             Section {
@@ -413,7 +550,7 @@ private struct SubtitleStyleView: View {
                 ChoiceRow(title: "Size", options: sizes.map { ("\($0)%", $0) }, value: $size)
                 ChoiceRow(title: "Text color", options: textColors, value: $textColor)
                 ChoiceRow(title: "Background", options: backgrounds, value: $background)
-                ChoiceRow(title: "Outline", options: edges.enumerated().map { ($0.element, $0.offset) }, value: $edge)
+                ChoiceRow(title: "Text edge", options: edges.enumerated().map { ($0.element, $0.offset) }, value: $edge)
                 ChoiceRow(title: "Outline color", options: edgeColors, value: $edgeColor)
                 ChoiceRow(title: "Bottom offset", options: bottoms.map { ("\($0)%", $0) }, value: $bottom)
                 Toggle("Styles from file (ASS/SSA)", isOn: $embedded)
@@ -425,7 +562,7 @@ private struct SubtitleStyleView: View {
                 }
             }
         }
-        .navigationTitle("Subtitle style")
+        .page(.subtitleStyle)
     }
 }
 
@@ -455,7 +592,12 @@ private struct SubtitlePreview: View {
     private var text: String { String(localized: "Subtitle preview\nThe quick brown fox jumps over the lazy dog") }
 
     private var previewFont: Font {
-        let pointSize = max(8, 20 * CGFloat(sizePercent) / 100)
+        #if os(tvOS)
+        let base: CGFloat = 32
+        #else
+        let base: CGFloat = 20
+        #endif
+        let pointSize = max(8, base * CGFloat(sizePercent) / 100)
         switch font {
         case 1: return .system(size: pointSize)
         case 2: return .system(size: pointSize, weight: .bold)
@@ -519,7 +661,7 @@ private struct SegmentSettings: View {
                 Toggle("Skip previews", isOn: $autoSkipPreview)
                 ChoiceRow(title: "Auto-skip delay", options: [0, 1, 2, 3, 5, 10].map { (seconds(Double($0)), $0) }, value: $autoSkipDelay)
             } footer: {
-                Text("How long a segment plays before auto-skip")
+                SectionNote("How long a segment plays before auto-skip")
             }
             Section {
                 ToggleRow(title: "Segments on the seek bar", detail: "Mark openings, endings and recaps on the seek bar", value: $segmentMarks)
@@ -531,10 +673,10 @@ private struct SegmentSettings: View {
             Section {
                 ChoiceRow(title: "Skip button", options: [("Whole segment", 0)] + [1, 2, 3, 4, 5, 10, 15, 20, 30].map { (seconds(Double($0)), $0) }, value: $segmentButtonSeconds)
             } footer: {
-                Text("How long the button stays after a segment starts; OK still skips the whole segment")
+                SectionNote("How long the button stays after a segment starts; OK still skips the whole segment")
             }
         }
-        .navigationTitle("Segments")
+        .page(.segments)
     }
 }
 
@@ -557,17 +699,21 @@ private struct ControlSettings: View {
                 ChoiceRow(title: "'OK' Button Action", options: [
                     ("Toggle Pause", 0), ("Pause + Panel", 1), ("Show Panel", 2),
                 ], value: $okAction)
+                #if os(iOS)
                 ChoiceRow(title: "Horizontal swipe", options: [
                     ("None", 0), ("Seek", 1), ("Exit or Prev/Next", 2), ("Exit or Next", 3),
                 ], value: $swipeAction)
                 ToggleRow(title: "Volume and brightness gestures", detail: "Swipe up/down on the right side for volume, on the left side for brightness", value: $volumeBrightness)
+                #endif
             }
             Section {
                 ToggleRow(title: "Confirm exit", detail: "Press BACK twice to close the player", value: $confirmExit)
+                #if os(iOS)
                 ToggleRow(title: "Picture-in-picture", detail: "Automatically open a small video window when minimizing during playback.", value: $autoPip)
+                #endif
             }
         }
-        .navigationTitle("Controls")
+        .page(.controls)
     }
 }
 
@@ -588,12 +734,12 @@ private struct AppSettings: View {
     var body: some View {
         Form {
             Section {
-                SecureField("TorBox", text: $torBoxKey).onChange(of: torBoxKey) { TorBox.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }
-                SecureField("OpenSubtitles.com", text: $openSubtitlesKey).onChange(of: openSubtitlesKey) { OpenSubtitles.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }
+                SecureField("TorBox", text: $torBoxKey).onChange(of: torBoxKey) { TorBox.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }.fieldRow()
+                SecureField("OpenSubtitles.com", text: $openSubtitlesKey).onChange(of: openSubtitlesKey) { OpenSubtitles.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }.fieldRow()
             } header: {
-                Text("API keys")
+                SectionTitle(title: Text("API keys"))
             } footer: {
-                Text("With a TorBox key torrents play through TorBox. The keys are kept in the Keychain of this device.")
+                SectionNote("With a TorBox key torrents play through TorBox. The keys are kept in the Keychain of this device.")
             }
             Section {
                 NavigationLink("Device diagnostics") { DeviceInfoView() }
@@ -603,10 +749,10 @@ private struct AppSettings: View {
             Section {
                 Button("Reset all settings", role: .destructive) { confirmingReset = true }
             } footer: {
-                Text("Restore default values. History, playlists, network folders and per-video settings are kept")
+                SectionNote("Restore default values. History, playlists, network folders and per-video settings are kept")
             }
         }
-        .navigationTitle("Application")
+        .page(.application)
         .alert("Reset all settings?", isPresented: $confirmingReset) {
             Button("Cancel", role: .cancel) {}
             Button("Reset", role: .destructive) {
@@ -633,7 +779,11 @@ private struct LicensesView: View {
                 Text("\(component.license) · \(component.url)").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.vertical, 2)
+            #if os(tvOS)
+            // The remote scrolls only from row to row
+            .focusable()
+            #endif
         }
-        .navigationTitle("Licenses")
+        .page(Text("Licenses"), icon: "doc.text.fill")
     }
 }

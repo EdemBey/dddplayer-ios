@@ -40,6 +40,27 @@ enum PlayerLogic {
     static let customSpeeds: ClosedRange<Float> = 0.25...4
     static let customSpeedStep: Float = 0.05
 
+    /// The messages of the engine are for developers, and in English.
+    static func text(of error: PlaybackErrorInfo) -> String {
+        let code = error.underlyingCode
+        switch error.kind {
+        case .sourceRefused where code == 404 || code == 410: return String(localized: "The video was not found. The link may be out of date.")
+        case .sourceRefused where code == 401 || code == 403: return String(localized: "The server refused access. The link may be out of date.")
+        case .sourceRateLimited, .sourceRefused: return String(localized: "The server cannot give the video now. Try again later.") + (code.map { " (\($0))" } ?? "")
+        // So AVFoundation tells of a refused playlist (HLS)
+        case _ where error.underlyingDomain == NSURLErrorDomain && code == NSURLErrorFileDoesNotExist: return String(localized: "The video was not found. The link may be out of date.")
+        case _ where error.underlyingDomain == NSURLErrorDomain && (code == NSURLErrorNoPermissionsToReadFile || code == NSURLErrorUserAuthenticationRequired):
+            return String(localized: "The server refused access. The link may be out of date.")
+        case .sourceCertificateRejected: return String(localized: "The certificate of the server is not trusted")
+        case _ where error.underlyingDomain == NSURLErrorDomain, .liveSourceUnavailable, .vodSourceFailed, .hlsIngestFailed: return String(localized: "No connection to the server")
+        case .encryptedWithoutKey, .decryptionFailed: return String(localized: "The video is encrypted")
+        case .storageExhausted: return String(localized: "Not enough free space on the device")
+        case .sourceOpenFailed, .nativeItemFailed, .softwarePipelineFailed, .dolbyVisionRequiresHardware, .hlsFormatUnsupported, .noPlayableTrackWithinBudget, .masterPlaylistRejected:
+            return String(localized: "This format is not supported, or the file is damaged")
+        default: return String(localized: "Playback failed") + " (\(error.kind.rawValue))"
+        }
+    }
+
     static func speedText(_ speed: Float) -> String { String(format: "%.2fx", speed) }
 
     /// Rounded to the step of the slider.
@@ -48,6 +69,33 @@ enum PlayerLogic {
     }
 
     static func isPreset(_ speed: Float) -> Bool { speeds.contains { abs($0 - speed) < 0.001 } }
+
+    // MARK: - Qualities
+
+    /// From the highest to the lowest: a page gives them in any order. Those without a number ("Auto") stay first.
+    static func sorted(_ qualities: [Playlist.Quality]) -> [Playlist.Quality] {
+        qualities.enumerated().sorted { a, b in
+            let (left, right) = (lines(a.element.name), lines(b.element.name))
+            return left != right ? left > right : a.offset < b.offset
+        }.map(\.element)
+    }
+
+    /// The height of the picture by its name: "1080p", "4K UHD", "Full HD".
+    private static func lines(_ name: String) -> Int {
+        let name = name.lowercased()
+        if let match = name.firstMatch(of: /(?:^|[^0-9])([0-9]{3,4})(?:p|i|$|[^0-9])/), let value = Int(match.1) { return value }
+        for (mark, value) in [("8k", 4320), ("4k", 2160), ("uhd", 2160), ("2k", 1440), ("qhd", 1440), ("fhd", 1080), ("full hd", 1080), ("fullhd", 1080), ("hd", 720), ("sd", 480)] where name.contains(mark) {
+            return value
+        }
+        return .max
+    }
+
+    /// "4K", "1080p": by the width too, a wide film has fewer lines than its name says.
+    static func pictureName(width: Int, height: Int) -> String {
+        for (w, h, name) in [(7680, 4320, "8K"), (3840, 2160, "4K"), (2560, 1440, "1440p"), (1920, 1080, "1080p"), (1280, 720, "720p"), (854, 480, "480p")]
+        where width >= w * 95 / 100 || height >= h { return name }
+        return "\(height)p"
+    }
 
     // MARK: - Chapters
 
@@ -76,15 +124,23 @@ enum PlayerLogic {
 
     /// "Und [MP3 2.0]"-like name of a track for a button, a badge or a menu row.
     static func trackName(_ track: TrackInfo) -> String {
-        let language = track.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
+        let parts = trackParts(track)
+        return [parts.title, parts.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// What tells the track from the others, and its format.
+    static func trackParts(_ track: TrackInfo) -> (title: String, detail: String) {
+        let language = track.language.flatMap { $0 == "und" ? nil : Locale.current.localizedString(forLanguageCode: $0) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }
         let layout: String? = switch track.channels { case 1: "1.0"; case 2: "2.0"; case 6: "5.1"; case 8: "7.1"; case 0: nil; default: "\(track.channels)ch" }
-        let parts = [language, redundant(track.name, of: track) ? nil : track.name, [track.codec.uppercased(), layout].compactMap { $0 }.joined(separator: " ")]
-        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let codec = ["subrip": "SRT", "mov_text": "TX3G", "hdmv_pgs_subtitle": "PGS", "dvd_subtitle": "VobSub", "webvtt": "VTT"][track.codec.lowercased()] ?? track.codec.uppercased()
+        let title = [language, redundant(track.name, of: track) ? nil : track.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let detail = [codec, layout].compactMap { $0 }.joined(separator: " ")
+        return title.isEmpty ? (detail, "") : (title, detail)
     }
 
     /// Names like "ENG (aac)" repeat the language and the codec that are shown anyway.
     private static func redundant(_ name: String, of track: TrackInfo) -> Bool {
-        name == track.language || name.lowercased().contains("(\(track.codec.lowercased()))")
+        name.lowercased() == track.language?.lowercased() || (!name.contains(/[-_]/) && TrackLogic.primaryLanguage(name) != nil && TrackLogic.primaryLanguage(name) == track.language.flatMap(TrackLogic.primaryLanguage)) || name.lowercased().contains("(\(track.codec.lowercased()))")
     }
 
     /// Presses in a row count as the repeat of a held key.

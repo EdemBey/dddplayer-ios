@@ -3,7 +3,16 @@ import Combine
 import SwiftUI
 import Torrent
 
-enum PlayerFocus { case picture, skip, resume, timeline, play }
+enum PlayerFocus: Hashable {
+    case picture, skip, resume, timeline, play, menu(PlayerMenuPage)
+
+    /// Where the remote is when the controls come up.
+    #if os(tvOS)
+    static let first = PlayerFocus.timeline
+    #else
+    static let first = PlayerFocus.play
+    #endif
+}
 
 /// What the screen shows besides the menu: they have their own navigation and must not sit inside the menu's.
 private enum PlayerSheet: Identifiable {
@@ -54,13 +63,23 @@ struct PlayerView: View {
     private var isPortrait: Bool { horizontalSizeClass == .compact && verticalSizeClass == .regular }
     private var isOverlaid: Bool { menu != nil || sheet != nil || player.resumeQuestion != nil }
 
+    /// The subtitles are over the bar.
+    private var subtitleInset: CGFloat {
+        #if os(tvOS)
+        // With the margin of the screen: the subtitles are on the whole of it
+        showsControls || showsInfo ? controlsHeight + 76 : 0
+        #else
+        showsControls ? controlsHeight + 8 : 0
+        #endif
+    }
+
     var body: some View {
         ZStack {
             Group {
                 Color.black
                 surface
                 SubtitleOverlay(engine: engine, clock: engine.clock, delay: player.subtitleDelay,
-                                bottomInset: showsControls ? controlsHeight + 8 : 0)
+                                bottomInset: subtitleInset)
                 Color.black.opacity(isDimmed ? Double(Settings.int(.pauseDim)) / 100 : 0).allowsHitTesting(false)
                     .animation(.easeInOut(duration: 0.6), value: isDimmed)
                 touchLayer
@@ -71,17 +90,25 @@ struct PlayerView: View {
             PlayerGestureHints(gestures: gestures)
             #endif
             if player.failure == nil, isBusy || showsControls || player.status != nil { status }
+            #if os(tvOS)
+            if player.failure == nil { overlayTV.disabled(player.resumeQuestion != nil) }
+            #else
             if player.failure == nil { overlay.disabled(player.resumeQuestion != nil) }
+            #endif
             if let position = player.resumeQuestion, player.failure == nil { resumeDialog(position) }
             if let failure = player.failure { failureView(failure) }
             if exitAsked != nil { toast(Text("Press Back again to exit")) }
         }
-        .onAppear { focus = .play; start() }
+        .onAppear { focus = .first; start() }
         .onDisappear { stop() }
         #if os(tvOS)
+        .onChange(of: menu) { old, new in
+            // Back to the button that opened it
+            if let old, new == nil, sheet == nil { focus = showsControls ? .menu(old) : .picture }
+        }
+        .onChange(of: player.failure) { if $1 != nil { menu = nil } }
         // A sheet is too narrow for the names of files and tracks
-        .fullScreenCover(item: $menu) { menuView($0).background(.regularMaterial) }
-        .fullScreenCover(item: $sheet) { sheetView($0).background(.regularMaterial) }
+        .fullScreenCover(item: $sheet) { sheetView($0) }
         #else
         .sheet(item: $menu) { menuView($0) }
         .sheet(item: $sheet) { sheetView($0) }
@@ -96,7 +123,7 @@ struct PlayerView: View {
         }
         .onChange(of: player.resumeQuestion) { _, question in
             #if os(tvOS)
-            if question != nil { focus = .resume } else { focus = showsControls ? .play : .picture }
+            if question != nil { focus = .resume } else { focus = showsControls ? .first : .picture }
             #endif
         }
         .task(id: "\(activity) \(engine.state == .playing) \(isOverlaid) \(player.seekTarget == nil)") {
@@ -195,7 +222,7 @@ struct PlayerView: View {
         #endif
     }
 
-    private func revealControls(focus target: PlayerFocus = .play) {
+    private func revealControls(focus target: PlayerFocus = .first) {
         activity += 1
         withAnimation(.easeOut(duration: 0.15)) { showsControls = true }
         focus = target
@@ -233,6 +260,11 @@ struct PlayerView: View {
         }
     }
 
+    private func openMenu() {
+        revealControls()
+        menu = .main
+    }
+
     private func remote(_ direction: MoveCommandDirection) {
         switch direction {
         case .left, .right:
@@ -243,8 +275,8 @@ struct PlayerView: View {
         case .up:
             switch Settings.int(.upAction) {
             case 0: break
-            case 1, 2: menu = .main
-            case 3 where showsInfo: menu = .main
+            case 1, 2: openMenu()
+            case 3 where showsInfo: openMenu()
             default: showInfo()
             }
         case .down: revealControls()
@@ -432,6 +464,43 @@ struct PlayerView: View {
         .padding(.vertical, 8)
     }
 
+    #if os(tvOS)
+    /// As in the system player: everything is at the bottom over a shade, the menu is a plate over the buttons.
+    private var overlayTV: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if (showsControls || showsInfo), player.resumeQuestion == nil {
+                LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .black.opacity(0.45), location: 0.14), .init(color: .clear, location: 0.3),
+                                       .init(color: .clear, location: 0.45), .init(color: .black.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                PlayerClockView(engine: engine, clock: engine.clock)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .opacity(menu == nil ? 1 : 0)
+                    .transition(.opacity)
+            }
+            VStack(alignment: .trailing, spacing: 36) {
+                if let segment = player.skippable, !isOverlaid { skipButton(segment) }
+                if (showsControls || showsInfo), player.resumeQuestion == nil {
+                    PlayerBarTV(player: player, engine: engine, focus: $focus, infoOnly: !showsControls, menu: menu,
+                                open: { menu = $0 }, togglePlayPause: togglePlayPause, onUse: { activity += 1 })
+                        .background(GeometryReader { Color.clear.preference(key: ControlsHeightKey.self, value: $0.size.height) })
+                        .onPreferenceChange(ControlsHeightKey.self) { controlsHeight = $0 }
+                        .transition(.opacity.combined(with: .offset(y: 30)))
+                }
+            }
+            .disabled(menu != nil)
+            if let menu {
+                menuView(menu)
+                    .padding(.bottom, controlsHeight + 24)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottomTrailing)))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: menu)
+    }
+    #endif
+
     private var pipIsPossible: Bool {
         #if os(iOS)
         pip.isPossible
@@ -458,18 +527,31 @@ struct PlayerView: View {
                 case .preview: Text("Skip preview")
                 }
             } icon: { Image(systemName: "forward.end.fill") }
+                #if os(iOS)
                 .font(.headline)
                 .padding(.horizontal, 6)
+                #endif
         }
+        #if os(iOS)
         .buttonStyle(PlayerButtonStyle())
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
         .playerGlass(cornerRadius: 24)
+        #endif
         .focused($focus, equals: .skip)
         #if os(tvOS)
+        .buttonStyle(TVPlateStyle())
         .onMoveCommand { direction in if direction == .left || direction == .right { remote(direction) } }
         #endif
     }
+
+    #if os(tvOS)
+    private let dialogPadding: CGFloat = 56, dialogWidth: CGFloat = 860, dialogSpacing: CGFloat = 32
+    private var plateStyle: TVPlateStyle { TVPlateStyle() }
+    #else
+    private let dialogPadding: CGFloat = 28, dialogWidth: CGFloat = 460, dialogSpacing: CGFloat = 16
+    private var plateStyle: BorderedButtonStyle { .bordered }
+    #endif
 
     private func resumeDialog(_ position: Double) -> some View {
         ZStack {
@@ -478,15 +560,16 @@ struct PlayerView: View {
                 Text("Resume playback?").font(.title3.bold())
                 Text("You stopped at \(PlayerTimelineView.format(position)) of \(PlayerTimelineView.format(engine.duration))")
                     .multilineTextAlignment(.center)
-                HStack(spacing: 16) {
+                HStack(spacing: dialogSpacing) {
                     Button("Resume") { player.answerResume(true) }.focused($focus, equals: .resume)
                     Button("Start over") { player.answerResume(false) }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(plateStyle)
+                .padding(.top, dialogSpacing / 2)
             }
             .foregroundStyle(.white)
-            .padding(28)
-            .frame(maxWidth: 460)
+            .padding(dialogPadding)
+            .frame(maxWidth: dialogWidth)
             .playerGlass(cornerRadius: 28)
             .padding()
         }
@@ -507,12 +590,14 @@ struct PlayerView: View {
     private func failureView(_ message: String) -> some View {
         VStack(spacing: 20) {
             Image(systemName: "exclamationmark.triangle").font(.largeTitle)
-            Text(message).multilineTextAlignment(.center)
-            HStack(spacing: 20) {
+            Text("Could not open").font(.title3.bold())
+            Text(message).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center)
+            HStack(spacing: dialogSpacing) {
                 Button("Try again") { player.retry() }
                 Button("Close") { player.close() }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(plateStyle)
+            .padding(.top, 12)
         }
         .foregroundStyle(.white)
         .padding(40)

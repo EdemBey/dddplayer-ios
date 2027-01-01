@@ -88,15 +88,24 @@ struct DeviceInfoView: View {
     private let report = DeviceInfoCollector.text(DeviceInfoCollector.collect())
 
     var body: some View {
+        #if os(tvOS)
+        // The remote scrolls only from row to row
+        List(Array(report.split(separator: "\n").enumerated()), id: \.offset) { _, line in
+            Group {
+                if line.hasPrefix("== ") { SectionTitle(title: Text(line.trimmingCharacters(in: CharacterSet(charactersIn: "= ")))) } else { Text(line).font(.system(size: 27)) }
+            }
+            .focusable()
+        }
+        .page(Text("Device diagnostics"), icon: "appletv.fill")
+        #else
         ScrollView {
             Text(report)
                 .font(.system(.footnote, design: .monospaced))
-                #if os(iOS)
                 .textSelection(.enabled)
-                #endif
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
         }
         .navigationTitle("Device diagnostics")
+        #endif
     }
 }

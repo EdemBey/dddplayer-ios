@@ -1,3 +1,4 @@
+import AetherEngine
 import Foundation
 import Testing
 @testable import DDDPlayer
@@ -99,4 +100,26 @@ import Testing
     picture.aspect = .r16x9
     #expect(picture.gravity == .resize && picture.aspect.ratio == 16.0 / 9)
     #expect(PictureSettings.Aspect.allCases.compactMap(\.label) == ["4:3", "16:9", "1.85:1", "2.35:1", "2.39:1"])
+}
+
+@Test func qualitiesGoFromTheHighest() {
+    func order(_ names: String...) -> [String] { PlayerLogic.sorted(names.map { Playlist.Quality(name: $0, url: $0) }).map(\.name) }
+    #expect(order("1440p", "2160p", "480p", "1080p", "360p", "720p") == ["2160p", "1440p", "1080p", "720p", "480p", "360p"])
+    #expect(order("720p", "Auto", "4K UHD", "1080p60", "Full HD") == ["Auto", "4K UHD", "1080p60", "Full HD", "720p"])
+}
+
+@Test func thePictureIsNamedByItsWidthToo() {
+    #expect(PlayerLogic.pictureName(width: 3840, height: 1600) == "4K")
+    #expect(PlayerLogic.pictureName(width: 1920, height: 800) == "1080p")
+    #expect(PlayerLogic.pictureName(width: 640, height: 360) == "360p")
+}
+
+@Test func messagesOfTheEngineAreNotShown() {
+    let missing = PlayerLogic.text(of: PlaybackErrorInfo(kind: .sourceRefused, message: "Origin answered HTTP 404", underlyingCode: 404))
+    #expect(!missing.contains("Origin") && !missing.contains("404"))
+    #expect(PlayerLogic.text(of: PlaybackErrorInfo(kind: .sourceRefused, message: "", underlyingCode: 503)).hasSuffix("(503)"))
+    let expired = PlaybackErrorInfo(kind: .nativeItemFailed, message: "", underlyingDomain: NSURLErrorDomain, underlyingCode: NSURLErrorFileDoesNotExist)
+    #expect(PlayerLogic.text(of: expired) == missing)
+    let offline = PlaybackErrorInfo(kind: .sourceOpenFailed, message: "", underlyingDomain: NSURLErrorDomain, underlyingCode: -1009)
+    #expect(PlayerLogic.text(of: offline) != PlayerLogic.text(of: PlaybackErrorInfo(kind: .sourceOpenFailed, message: "")))
 }
