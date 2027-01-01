@@ -78,8 +78,13 @@ enum PlayerLogic {
     static func trackName(_ track: TrackInfo) -> String {
         let language = track.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
         let layout: String? = switch track.channels { case 1: "1.0"; case 2: "2.0"; case 6: "5.1"; case 8: "7.1"; case 0: nil; default: "\(track.channels)ch" }
-        let parts = [language, track.name == track.language ? nil : track.name, [track.codec.uppercased(), layout].compactMap { $0 }.joined(separator: " ")]
+        let parts = [language, redundant(track.name, of: track) ? nil : track.name, [track.codec.uppercased(), layout].compactMap { $0 }.joined(separator: " ")]
         return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Names like "ENG (aac)" repeat the language and the codec that are shown anyway.
+    private static func redundant(_ name: String, of track: TrackInfo) -> Bool {
+        name == track.language || name.lowercased().contains("(\(track.codec.lowercased()))")
     }
 
     /// Presses in a row count as the repeat of a held key.

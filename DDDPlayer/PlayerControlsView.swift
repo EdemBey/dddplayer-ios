@@ -75,7 +75,7 @@ struct PlayerControlsView: View {
 
     private var buttonSpacing: CGFloat {
         #if os(tvOS)
-        28
+        18
         #else
         6
         #endif
@@ -206,7 +206,7 @@ struct PlayerButtonStyle: ButtonStyle {
 
     private var padding: CGFloat {
         #if os(tvOS)
-        16
+        12
         #else
         4
         #endif
