@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The pages of the menu. A button of the panel opens its own page, the gear opens `main`.
 enum PlayerMenuPage: Hashable, Identifiable {
-    case main, speed, customSpeed, audio, audioDelay, subtitles, subtitleDelay, quality, scale, zoom, aspect, playlist, chapters
+    case main, speed, customSpeed, audio, audioDelay, subtitles, subtitleDelay, quality, scale, zoom, aspect, playlist, playlistGroups, chapters
     var id: Self { self }
 }
 
@@ -30,6 +30,12 @@ struct PlayerMenuView: View {
     private let target: AnyHashable? = nil
     #endif
     @AppStorage(Settings.Key.showPlaylistIndex.rawValue) private var showsIndex = true
+    /// The group of an M3U list that the playlist page shows; nil is all of them.
+    @State private var group: String?
+    #if os(iOS)
+    @State private var isPickingSubtitles = false
+    @State private var subtitleFileFailed = false
+    #endif
 
     init(first: PlayerMenuPage, player: Player, engine: AetherEngine, picture: Binding<PictureSettings>, pipIsPossible: Bool,
          close: @escaping () -> Void, onPictureInPicture: @escaping () -> Void, onRotate: @escaping () -> Void,
@@ -45,6 +51,7 @@ struct PlayerMenuView: View {
         self.onFindSubtitles = onFindSubtitles
         self.onGlobalSettings = onGlobalSettings
         _path = State(initialValue: first == .main ? [] : [first])
+        _group = State(initialValue: player.item?.group)
     }
 
     #if os(tvOS)
@@ -89,6 +96,7 @@ struct PlayerMenuView: View {
         case .scale: picture.resize == .scale ? AnyHashable(PlayerMenuPage.zoom) : AnyHashable(picture.resize)
         case .aspect: picture.aspect
         case .playlist: player.session?.file
+        case .playlistGroups: group ?? ""
         case .chapters: (player.chapters.last { $0.start <= engine.clock.currentTime } ?? player.chapters.first)?.id
         case .customSpeed, .audioDelay, .subtitleDelay, .zoom: nil
         }
@@ -120,6 +128,7 @@ struct PlayerMenuView: View {
             case .zoom: ZoomPage(picture: $picture)
             case .aspect: aspect
             case .playlist: playlist
+            case .playlistGroups: groups
             case .chapters: chapters
             }
         }
@@ -142,6 +151,7 @@ struct PlayerMenuView: View {
         case .scale, .zoom: "Scale"
         case .aspect: "Aspect ratio"
         case .playlist: "Playlist"
+        case .playlistGroups: "Group"
         case .chapters: "Chapters"
         }
     }
@@ -229,11 +239,27 @@ struct PlayerMenuView: View {
                 Button("Find subtitles…", action: onFindSubtitles).menuRow()
                 #else
                 Button(action: onFindSubtitles) { Label("Find subtitles…", systemImage: "magnifyingglass") }
+                // Apple TV has no file picker
+                Button { isPickingSubtitles = true } label: { Label("Load from file…", systemImage: "doc.badge.plus") }
                 #endif
                 link(.subtitleDelay, "Subtitle delay", detail: PlayerLogic.delayText(player.subtitleDelay))
             }
         }
         .foregroundStyle(.primary)
+        #if os(iOS)
+        .fileImporter(isPresented: $isPickingSubtitles, allowedContentTypes: [.item]) { result in
+            guard case .success(let url) = result else { return }
+            Task {
+                if let file = await Task.detached(operation: { SubtitleFile.importFile(url) }).value {
+                    player.addSubtitles(file: file)
+                    close()
+                } else {
+                    subtitleFileFailed = true
+                }
+            }
+        }
+        .alert("Unsupported subtitle format", isPresented: $subtitleFileFailed) { Button("OK") {} }
+        #endif
     }
 
     private var quality: some View {
@@ -261,11 +287,43 @@ struct PlayerMenuView: View {
     }
 
     private var playlist: some View {
-        MenuList(selected: target ?? player.session.map { AnyHashable($0.file) }) {
-            ForEach(Array((player.session?.episodes ?? []).enumerated()), id: \.element.id) { index, episode in
-                row(showsIndex ? "\(index + 1). \(episode.title)" : episode.title, id: episode.id, isOn: episode.id == player.session?.file) { player.play(episode); close() }
+        let all = Array((player.session?.episodes ?? []).enumerated())
+        let shown = group == nil ? all : all.filter { $0.element.group == group }
+        return MenuList(selected: target ?? player.session.map { AnyHashable($0.file) }) {
+            if all.contains(where: { $0.element.group != nil }) {
+                link(.playlistGroups, "Group", detail: "\(group ?? String(localized: "All")) [\(shown.count)]")
+            }
+            ForEach(shown, id: \.element.id) { index, episode in
+                row(showsIndex ? "\(index + 1). \(episode.title)" : episode.title, id: episode.id, isOn: episode.id == player.session?.file, poster: episode.poster) {
+                    player.play(episode)
+                    close()
+                }
             }
         }
+    }
+
+    /// The groups in the order of the list, with the number of their channels.
+    private var groups: some View {
+        let episodes = player.session?.episodes ?? []
+        var counts: [String: Int] = [:], order: [String] = []
+        for name in episodes.compactMap(\.group) {
+            if counts[name] == nil { order.append(name) }
+            counts[name, default: 0] += 1
+        }
+        return MenuList(selected: target) {
+            row(String(localized: "All"), detail: "\(episodes.count)", id: "", isOn: group == nil) { choose(group: nil) }
+            ForEach(order, id: \.self) { name in
+                row(name, detail: "\(counts[name] ?? 0)", id: name, isOn: group == name) { choose(group: name) }
+            }
+        }
+    }
+
+    private func choose(group name: String?) {
+        group = name
+        path.removeLast()
+        #if os(tvOS)
+        focus(selected(on: .playlist))
+        #endif
     }
 
     private var chapters: some View {
@@ -285,9 +343,10 @@ struct PlayerMenuView: View {
     private static let rowSpacing: CGFloat = 8
     #endif
 
-    private func row(_ title: String, detail: String? = nil, id: some Hashable, isOn: Bool, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, detail: String? = nil, id: some Hashable, isOn: Bool, poster: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: Self.rowSpacing) {
+                if let poster { PlaylistPoster(link: poster) }
                 Text(verbatim: title).menuText(lines: 2)
                 Spacer(minLength: 0)
                 if let detail { Text(verbatim: detail).foregroundStyle(.secondary).menuText(lines: 1, priority: 0) }

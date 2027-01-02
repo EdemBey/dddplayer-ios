@@ -57,6 +57,11 @@ actor Turbo {
         }
     }
 
+    /// After the log of the player, which shares the addresses.
+    func closeCheckWhenIdle() {
+        if !checkIsOpen { LocalServer.shared.closeCheck() }
+    }
+
     // MARK: - Routes
 
     /// The page of the checkbox and its scripts, on the addresses of `LocalServer.openCheck`.

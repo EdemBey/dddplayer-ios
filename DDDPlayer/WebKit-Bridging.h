@@ -44,6 +44,12 @@ NS_SWIFT_UI_ACTOR @protocol WKNavigationDelegate <NSObject>
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView;
 @end
 
+NS_SWIFT_UI_ACTOR @protocol WKUIDelegate <NSObject>
+@optional
+- (void)webView:(WKWebView *)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))completionHandler;
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL result))completionHandler;
+@end
+
 RUNTIME_ONLY @interface WKUserContentController : NSObject
 - (void)addUserScript:(WKUserScript *)script NS_SWIFT_NAME(addUserScript(_:));
 - (void)addScriptMessageHandler:(id<WKScriptMessageHandler>)handler name:(NSString *)name;
@@ -60,6 +66,7 @@ RUNTIME_ONLY @interface WKWebView : UIView
 - (nullable WKNavigation *)loadRequest:(NSURLRequest *)request;
 - (void)evaluateJavaScript:(NSString *)script completionHandler:(void (^ _Nullable)(id _Nullable, NSError * _Nullable))completion;
 @property (nullable, nonatomic, weak) id<WKNavigationDelegate> navigationDelegate;
+@property (nullable, nonatomic, weak) id<WKUIDelegate> UIDelegate;
 @property (nonatomic, readonly, strong) UIScrollView *scrollView;
 @property (nonatomic, getter=isInspectable) BOOL inspectable;
 @end

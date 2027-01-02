@@ -65,6 +65,19 @@ enum HomePosters {
         UserDefaults.standard.set(all, forKey: key)
     }
 
+    /// The poster in the JSON of a card of Lampa: a link, or the path of a picture of TMDB.
+    static func poster(in json: [String: Any]?) -> String? {
+        let card = json?["movie"] as? [String: Any] ?? json?["card"] as? [String: Any]
+        for object in [json, card] {
+            for key in ["poster", "img", "poster_path"] {
+                guard let value = object?[key] as? String else { continue }
+                if Playlist.isWeb(value) { return value }
+                if key == "poster_path", value.hasPrefix("/") { return "https://image.tmdb.org/t/p/w342" + value }
+            }
+        }
+        return nil
+    }
+
     static func poster(for source: Source) -> String? {
         guard case .link(let link) = source else { return nil }
         return (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[link]
@@ -76,7 +89,7 @@ extension Playlist {
     static func fromM3u(_ entries: [M3uItem], start: Int) -> Playlist {
         let items = entries.map { entry -> Item in
             var item = Item(url: entry.url, title: entry.title ?? HomeLogic.defaultStreamTitle(entry.url))
-            item.poster = entry.poster?.absoluteString
+            (item.poster, item.group) = (entry.poster?.absoluteString, entry.group)
             (item.headers, item.isLive) = (entry.headers, entry.isLive)
             return item
         }
@@ -91,7 +104,7 @@ enum FolderScope {
 
     @MainActor
     static func keep(_ url: URL) {
-        if url.startAccessingSecurityScopedResource() {
+        if !active.contains(url), url.startAccessingSecurityScopedResource() {
             active.append(url)
         }
     }

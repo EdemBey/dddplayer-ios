@@ -15,8 +15,12 @@ typedef struct dt_stream dt_stream;
 typedef struct {
     int64_t rate;  // bytes per second
     int32_t peers;
+    int32_t connections; // with those being opened
+    bool resting;  // all that is wanted now is downloaded
     int64_t done;  // bytes of the current file
     int64_t size;
+    int64_t ready; // downloaded in a row from the position
+    int64_t room;  // how much more fits on the disk
 } dt_stats;
 
 // Starts the session once. cache_dir is emptied: files of an earlier launch are not reused.
@@ -25,7 +29,7 @@ void dt_start(const char *cache_dir);
 void dt_reopen_network(void);
 
 // source is a magnet link or a path of a .torrent file. NULL and a message on failure.
-dt_torrent *dt_add(const char *source, char *error, size_t error_size);
+dt_torrent *dt_add(const char *source, int max_peers, char *error, size_t error_size);
 void dt_add_trackers(dt_torrent *torrent, const char *const *urls, int count);
 // Copies the address of a web seed (an HTTP copy of the files), false if there is no such one.
 bool dt_web_seed(dt_torrent *torrent, int index, char *url, size_t url_size);
@@ -35,7 +39,13 @@ int dt_ready(dt_torrent *torrent);
 int dt_file_count(dt_torrent *torrent);
 // Copies the file's path inside the torrent, returns its size.
 int64_t dt_file(dt_torrent *torrent, int index, char *path, size_t path_size);
-dt_stats dt_get_stats(dt_torrent *torrent);
+// position is the place being watched, in bytes of the current file.
+dt_stats dt_get_stats(dt_torrent *torrent, int64_t position);
+// Stretches the window ahead of the reader before the start, 0 is the usual one.
+void dt_set_preload(dt_torrent *torrent, int64_t bytes);
+void dt_set_max_peers(dt_torrent *torrent, int count);
+// How many seconds of requests wait at each peer.
+void dt_set_queue_seconds(int seconds);
 // The failure that stopped the torrent (a full disk), empty if there is none.
 void dt_get_error(dt_torrent *torrent, char *error, size_t error_size);
 // Deletes the downloaded files. Open streams fail from now on, they still have to be closed.

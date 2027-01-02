@@ -63,7 +63,11 @@
   }
   // The app's own fix: Lampa stretches every svg to its parent, which made the torrent cards of the TorBox plugin as high as the screen
   var style = document.createElement('style');
-  style.textContent = '.torbox-item__icon svg { width:1em; height:1em; }';
+  style.textContent = '.torbox-item__icon svg { width:1em; height:1em; }' +
+    // The torrent client is the app's own, its settings are in the app
+    '[data-name="lx_ts_cache"],[data-name="lx_ts_preload"],[data-name="lx_ts_conns"],[data-name="lx_ts_builtin"] { display:none !important; }' +
+    // «My torrents» is a list of TorrServer: of no use without the user's own one
+    (localStorage.getItem('torrserver_url') || localStorage.getItem('torrserver_url_two') ? '' : '[data-action="mytorrents"] { display:none !important; }');
   document.head.appendChild(style);
   // The app's own: the code of Turbo's checkbox is for a phone, which cannot open this address. A TV gets its address in
   // the home network, a phone ticks the box right here and needs no code

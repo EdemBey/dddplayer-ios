@@ -17,6 +17,10 @@ public enum TorrentLogic {
         "udp://explodie.org:6969/announce",
     ]
 
+    public static let defaultMaxPeers = 60
+    /// 0 is "Auto" (`TorrentPeerTuner`).
+    public static let maxPeersOptions = [0, 30, defaultMaxPeers, 100, 200]
+
     static let trackerListURL = URL(string: "https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best_ip.txt")!
 
     static func parseTrackerList(_ text: String) -> [String] {

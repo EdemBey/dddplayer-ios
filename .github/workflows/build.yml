@@ -30,7 +30,7 @@ jobs:
             build/libtorrent/include
             build/boost_1_89_0/boost
             build/Libssl.xcframework
-          key: libtorrent-${{ hashFiles('scripts/build-libtorrent.sh', 'patches/libtorrent-connect.patch') }}
+          key: libtorrent-${{ hashFiles('scripts/build-libtorrent.sh', 'patches/libtorrent-seek.patch') }}
       - if: steps.libtorrent.outputs.cache-hit != 'true'
         run: |
           which cmake ninja || brew install cmake ninja

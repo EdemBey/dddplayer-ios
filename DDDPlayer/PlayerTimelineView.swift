@@ -13,12 +13,28 @@ struct PlayerTimelineView: View {
 
     @AppStorage(Settings.Key.segmentMarks.rawValue) private var showsSegments = true
     @AppStorage(Settings.Key.seekPreview.rawValue) private var showsPreview = false
+    @AppStorage(Settings.Key.seekPreviewStyle.rawValue) private var previewStyle = 0
     @AppStorage(Settings.Key.seekStep.rawValue) private var seekStep = 5000
     @State private var isDragging = false
     @State private var hold = PlayerLogic.HoldCounter()
+    @StateObject private var frames = SeekFrames()
 
     private var position: Double { player.seekTarget ?? clock.currentTime }
-    private func fraction(_ seconds: Double) -> Double { duration > 0 ? min(1, max(0, seconds / duration)) : 0 }
+    /// The engine does not call every HLS channel live; the list does, and it has no length.
+    private var isLive: Bool { engine.isLive || (player.item?.isLive == true && duration <= 0) }
+    /// The video, or the window of a live stream that can be rewound.
+    private var span: ClosedRange<Double>? { player.seekSpan }
+    private func fraction(_ seconds: Double) -> Double {
+        guard let span, span.upperBound > span.lowerBound else { return 0 }
+        return min(1, max(0, (seconds - span.lowerBound) / (span.upperBound - span.lowerBound)))
+    }
+    private func time(at fraction: Double) -> Double {
+        guard let span else { return 0 }
+        return span.lowerBound + (span.upperBound - span.lowerBound) * min(1, max(0, fraction))
+    }
+    /// How far the position is behind the live edge.
+    private var behindSeconds: Double { player.seekTarget.map { (span?.upperBound ?? $0) - $0 } ?? clock.behindLiveSeconds }
+    private var behind: String { behindSeconds > 1 ? "−" + Self.format(behindSeconds) : "" }
 
     var body: some View {
         #if os(tvOS)
@@ -26,11 +42,16 @@ struct PlayerTimelineView: View {
         VStack(spacing: 6) {
             bar.frame(height: 24)
             GeometryReader { proxy in
-                Text(Self.format(position)).fixedSize()
-                    .position(x: min(max(proxy.size.width * fraction(position), Double(Self.format(position).count) * 6.5), proxy.size.width - 190), y: 16)
-                Text(duration > 0 ? "−" + Self.format(duration - position) : "--:--").fixedSize()
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                if isLive {
+                    Text(behind).fixedSize().position(x: 40, y: 16)
+                    LiveBadge(isAtEdge: !engine.isLive || clock.isAtLiveEdge).frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    Text(Self.format(position)).fixedSize()
+                        .position(x: min(max(proxy.size.width * fraction(position), Double(Self.format(position).count) * 6.5), proxy.size.width - 190), y: 16)
+                    Text(duration > 0 ? "−" + Self.format(duration - position) : "--:--").fixedSize()
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
             .frame(height: 32)
         }
@@ -42,14 +63,17 @@ struct PlayerTimelineView: View {
             guard direction == .left || direction == .right else { return }
             onUse()
             let step = PlayerLogic.seekStep(duration: duration, holdRepeat: hold.press(), press: seekStep)
-            player.seek(by: direction == .left ? -step : step)
+            player.press(by: direction == .left ? -step : step)
         }
         .modifier(TimelineAccessibility(position: position, seek: { player.seek(by: $0 * Double(seekStep) / 1000) }))
         #else
         HStack(spacing: 16) {
-            Text(Self.format(position)).frame(minWidth: 52, alignment: .leading)
+            Text(isLive ? behind : Self.format(position)).frame(minWidth: 52, alignment: .leading)
             bar.frame(height: 32)
-            Text(duration > 0 ? Self.format(duration) : "--:--").frame(minWidth: 52, alignment: .trailing)
+            Group {
+                if isLive { LiveBadge(isAtEdge: !engine.isLive || clock.isAtLiveEdge) } else { Text(duration > 0 ? Self.format(duration) : "--:--") }
+            }
+            .frame(minWidth: 52, alignment: .trailing)
         }
         .font(.callout.monospacedDigit())
         .modifier(TimelineAccessibility(position: position, seek: { player.seek(by: $0 * Double(seekStep) / 1000) }))
@@ -84,12 +108,14 @@ struct PlayerTimelineView: View {
                 }
                 .frame(height: barHeight)
                 .frame(maxHeight: .infinity)
-                .overlay(alignment: .topLeading) { preview(width: width, done: done) }
+                .overlay(alignment: .top) { preview(width: width, done: done) }
+                // The pictures are of one video
+                .onChange(of: "\(player.session?.id.uuidString ?? "")/\(player.session?.file ?? 0)") { frames.clear() }
                 .contentShape(Rectangle())
                 #if os(iOS)
                 .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { isDragging = true; onUse(); player.preview(duration * min(1, max(0, $0.location.x / width))) }
-                    .onEnded { isDragging = false; player.seek(to: duration * min(1, max(0, $0.location.x / width))) })
+                    .onChanged { isDragging = true; onUse(); player.preview(time(at: $0.location.x / width)) }
+                    .onEnded { isDragging = false; player.seek(to: time(at: $0.location.x / width)) })
                 #endif
             }
     }
@@ -112,12 +138,18 @@ struct PlayerTimelineView: View {
         #endif
     }
 
-    /// A still of the target while the user seeks, with its time.
+    /// The frames of the target while the user seeks, with its time; without frames when the moment only waits for OK.
     @ViewBuilder private func preview(width: CGFloat, done: Double) -> some View {
-        if showsPreview, player.seekTarget != nil, duration > 0 {
-            SeekPreview(engine: engine, target: position)
-                .fixedSize()
-                .position(x: min(max(width * done, 90), max(90, width - 90)), y: -70)
+        let withFrames = showsPreview && !player.previewsBlocked && !isLive && duration > 0 && engine.supportsCacheBackedStills
+        if player.seekTarget != nil, withFrames || player.isChoosing {
+            let block = SeekPreviewView.blockWidth(style: previewStyle, stripWidth: width)
+            let middle = width >= block ? min(max(width * done, block / 2), width - block / 2) : width / 2
+            SeekPreviewView(frames: frames, engine: engine, style: previewStyle, target: position, label: isLive ? behind : Self.format(position),
+                            duration: duration, interval: SeekPreviewLogic.interval(seekStepMs: seekStep), showsFrames: withFrames,
+                            isChoosing: player.isChoosing, width: width)
+                .frame(height: SeekPreviewView.height, alignment: .bottom)
+                // Its bottom is a little over the bar
+                .offset(x: middle - width / 2, y: -SeekPreviewView.height - 12)
                 .allowsHitTesting(false)
         }
     }
@@ -151,40 +183,5 @@ private struct TimelineAccessibility: ViewModifier {
             .accessibilityLabel(Text("Position"))
             .accessibilityValue(Text(PlayerTimelineView.format(position)))
             .accessibilityAdjustableAction { seek($0 == .increment ? 1 : -1) }
-    }
-}
-
-/// The frame under the thumb. The engine cuts it out of what it already holds, so it costs no connection.
-private struct SeekPreview: View {
-    let engine: AetherEngine
-    let target: Double
-    @State private var image: CGImage?
-
-    var body: some View {
-        VStack(spacing: 4) {
-            if let image {
-                Image(decorative: image, scale: 1).resizable().scaledToFit()
-                    .frame(height: previewHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.6), lineWidth: 1))
-            }
-            Text(PlayerTimelineView.format(target)).font(.footnote.monospacedDigit().bold())
-                .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(.black.opacity(0.6), in: Capsule())
-        }
-        .task(id: Int(target)) {
-            // A drag asks for a new still every few milliseconds, only the last one is worth decoding
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, engine.supportsCacheBackedStills else { return }
-            if let still = await engine.scrubThumbnail(atSeconds: target, maxWidth: 320) { image = still }
-        }
-    }
-
-    private var previewHeight: CGFloat {
-        #if os(tvOS)
-        180
-        #else
-        90
-        #endif
     }
 }

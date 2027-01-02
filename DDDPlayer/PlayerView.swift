@@ -98,7 +98,7 @@ struct PlayerView: View {
             #if os(iOS)
             PlayerGestureHints(gestures: gestures)
             #endif
-            if player.failure == nil, isBusy || showsControls || player.status != nil { status }
+            if player.failure == nil, isBusy || showsControls || player.status != nil || player.torrentHold != nil { status }
             #if os(tvOS)
             if player.failure == nil { overlayTV.disabled(player.resumeQuestion != nil) }
             #else
@@ -106,7 +106,8 @@ struct PlayerView: View {
             #endif
             if let position = player.resumeQuestion, player.failure == nil { resumeDialog(position) }
             if let failure = player.failure { failureView(failure) }
-            if exitAsked != nil { toast(Text("Press Back again to exit")) }
+            if let channel = player.zapTarget { toast(Text(verbatim: channel.title)) }
+            else if exitAsked != nil { toast(Text("Press Back again to exit")) }
         }
         .onAppear { focus = .first; start() }
         .onDisappear { stop() }
@@ -122,7 +123,11 @@ struct PlayerView: View {
         .sheet(item: $menu) { menuView($0) }
         .sheet(item: $sheet) { sheetView($0) }
         #endif
-        .onChange(of: focus) { activity += 1 }
+        .onChange(of: focus) { _, now in
+            activity += 1
+            // Down to the buttons: the moment that waited for OK is dropped
+            if now != .timeline, now != .picture { player.cancelChoice() }
+        }
         .onChange(of: player.session?.file) { if Settings.bool(.showInfoOnChange) { showInfo() } }
         .onChange(of: player.skippable) { _, segment in
             #if os(tvOS)
@@ -249,12 +254,17 @@ struct PlayerView: View {
 
     private func togglePlayPause() {
         if player.resumeQuestion != nil { return player.answerResume(true) }
+        if player.torrentHold != nil { return player.startTorrentNow() }
+        // The moment that waits for OK
+        if player.isChoosing { return player.confirmChoice() }
         engine.togglePlayPause()
         revealControls()
     }
 
     /// The first press of Back hides the controls, then asks again before leaving (`.confirmExit`).
     private func goBack() {
+        if player.isChoosing { return player.cancelChoice() }
+        if player.zapTarget != nil { return player.stopZap() }
         if showsControls { hideControls() }
         else if Settings.bool(.confirmExit), exitAsked == nil { exitAsked = Date() }
         else { player.close() }
@@ -262,6 +272,11 @@ struct PlayerView: View {
 
     #if os(tvOS)
     private func pressOK() {
+        if player.torrentHold != nil { return player.startTorrentNow() }
+        if player.isChoosing { return player.confirmChoice() }
+        if player.confirmZap() { return }
+        // The channels: OK opens the list
+        if isChannelMode { return openMenu(.playlist) }
         switch Settings.int(.okAction) {
         case 0: pausedQuietly = true; engine.togglePlayPause()
         case 1: togglePlayPause()
@@ -269,26 +284,34 @@ struct PlayerView: View {
         }
     }
 
-    private func openMenu() {
+    private func openMenu(_ page: PlayerMenuPage = .main) {
         revealControls()
-        menu = .main
+        menu = page
     }
+
+    /// A list with a live stream, and the setting that gives its keys to the channels.
+    private var isChannelMode: Bool { player.isChannelList && Settings.bool(.liveMode) }
 
     private func remote(_ direction: MoveCommandDirection) {
         switch direction {
         case .left, .right:
+            // With the controls hidden, the channels are switched; else the presses seek
+            if isChannelMode, !showsControls { return player.zap(direction == .left ? -1 : 1) }
             let step = PlayerLogic.seekStep(duration: engine.duration, holdRepeat: hold.press(), press: Settings.int(.seekStep))
-            player.seek(by: direction == .left ? -step : step)
+            player.press(by: direction == .left ? -step : step)
             // The next presses go on seeking
             revealControls(focus: .timeline)
         case .up:
-            switch Settings.int(.upAction) {
+            player.stopZap()
+            switch isChannelMode ? 3 : Settings.int(.upAction) {
             case 0: break
             case 1, 2: openMenu()
             case 3 where showsInfo: openMenu()
             default: showInfo()
             }
-        case .down: revealControls()
+        case .down:
+            player.stopZap()
+            revealControls()
         @unknown default: break
         }
     }
@@ -340,9 +363,9 @@ struct PlayerView: View {
     /// Where a long horizontal swipe leads. Left is the next video, right is the previous one (`.swipeAction` 2) or always leaving (3).
     private func swipeTarget(_ dx: CGFloat) -> SwipeTarget? {
         guard dx != 0 else { return nil }
-        if dx < 0 { return player.neighbour(1).map { .episode($0) } ?? .exit }
+        if dx < 0 { return player.adjacent(1).map { .episode($0) } ?? .exit }
         if Settings.int(.swipeAction) == 3 { return .exit }
-        return player.neighbour(-1).map { .episode($0) } ?? .exit
+        return player.adjacent(-1).map { .episode($0) } ?? .exit
     }
 
     private func pinch(_ value: MagnifyGesture.Value) {
@@ -431,14 +454,30 @@ struct PlayerView: View {
         #endif
     }
 
+    @ViewBuilder private func holdText(_ hold: Player.TorrentHold) -> some View {
+        Text(verbatim: "\(hold.percent) %").monospacedDigit()
+        if let seconds = hold.seconds {
+            let time = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 1))
+            if hold.isLimited { Text("Starts in ~\(time)") } else { Text("Until smooth playback: ~\(time)") }
+        }
+        #if os(tvOS)
+        Text("OK: start now")
+        #else
+        Text("Tap here to start now").underline()
+        #endif
+    }
+
     private var status: some View {
         VStack(spacing: 12) {
-            if isBusy || player.status != nil { ProgressView().controlSize(.large).tint(.white) }
-            if let status = player.status {
+            if isBusy || player.status != nil || player.torrentHold != nil { ProgressView().controlSize(.large).tint(.white) }
+            if let hold = player.torrentHold {
+                holdText(hold)
+            } else if let status = player.status {
                 Text(verbatim: status)
             } else if player.session?.torrent == nil, case .link(let link) = player.session?.source, TorrentLogic.isMagnet(link) {
                 Text("Looking for peers…")
-            } else if let stats = player.stats, isBusy {
+            }
+            if let stats = player.stats, isBusy || player.torrentHold != nil {
                 Text("\(stats.bytesPerSecond.formatted(.byteCount(style: .file)))/s · \(stats.peers) peers")
                     .monospacedDigit()
             }
@@ -446,7 +485,8 @@ struct PlayerView: View {
         .font(.callout)
         .foregroundStyle(.white)
         .shadow(radius: 4)
-        .allowsHitTesting(false)
+        .allowsHitTesting(player.torrentHold != nil)
+        .onTapGesture { player.startTorrentNow() }
         .offset(y: showsControls ? -controlsHeight / 3 : 0)
     }
 

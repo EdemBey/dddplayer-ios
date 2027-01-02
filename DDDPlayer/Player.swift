@@ -23,13 +23,15 @@ final class Player: ObservableObject {
 
         var episodes: [Episode] {
             if let torrent { return torrent.videos.map { Episode(id: $0.id, title: titles[$0.id] ?? $0.title) } }
-            return playlist?.items.enumerated().map { Episode(id: $0.offset, title: $0.element.title) } ?? []
+            return playlist?.items.enumerated().map { Episode(id: $0.offset, title: $0.element.title, poster: $0.element.poster, group: $0.element.group) } ?? []
         }
     }
 
     struct Episode: Identifiable, Equatable {
         let id: Int
         let title: String
+        var poster: String?
+        var group: String?
     }
 
     /// Times are in seconds of the video.
@@ -44,12 +46,29 @@ final class Player: ObservableObject {
     let engine = AetherEngine()
     @Published var session: Session?
     @Published private(set) var failure: String?
+    /// A link or a file that is a list of channels: the start screen shows it.
+    @Published var channels: ChannelSelection?
     /// What is going on before the picture: TorBox adds the torrent and waits for its files.
     @Published private(set) var status: String?
     @Published private(set) var stats: Torrent.Stats?
+    /// The start of a torrent is held back until the loading can keep up with the film; `seconds` are left, if it is known.
+    struct TorrentHold: Equatable { var percent: Int, seconds: Int?, isLimited: Bool }
+    @Published private(set) var torrentHold: TorrentHold?
+    private var torrentStart: TorrentStart?
+    /// The engine pauses a moment later than it is told to.
+    private var isHeld = false
     @Published private(set) var history = Library.history
     /// Where the user is seeking to, until the picture is there.
     @Published private(set) var seekTarget: Double?
+    /// "Seek after confirmation": the moment is chosen, the video stays where it is until OK.
+    @Published private(set) var isChoosing = false
+    /// A list in which a live stream has played: its videos are channels.
+    @Published private(set) var isChannelList = false
+    /// The channel that left/right chose, shown until it starts.
+    @Published private(set) var zapTarget: Episode?
+    /// Of Alloha: the server closes the session of a viewer who asks for pieces of the episode from all over it.
+    private(set) var previewsBlocked = false
+    private var zapping: Task<Void, Never>?
 
     @Published private(set) var chapters: [Chapter] = []
     @Published private(set) var segments: [Segment] = []
@@ -158,11 +177,47 @@ final class Player: ObservableObject {
     }
 
     func open(file: URL) {
+        if FileBrowserLogic.isPlaylist(file.lastPathComponent) {
+            let scoped = file.startAccessingSecurityScopedResource()
+            defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+            // A file of HLS is a video
+            if let data = try? Data(contentsOf: file), data.count < 32_000_000, case let text = String(decoding: data, as: UTF8.self), M3uParser.isList(text) {
+                return openList(text, at: file, title: TorrentLogic.title(file.path))
+            }
+        }
         do {
             // Two bookmarks of one file may differ, the history knows the file by the first one
             let known = history.first { $0.source.fileURL?.standardizedFileURL == file.standardizedFileURL }
             open(try known?.source ?? Source(file: file), title: TorrentLogic.title(file.path))
         } catch { fail(error.localizedDescription) }
+    }
+
+    /// A torrent of Lampa whose address does not look like one: Jackett gives links like `/dl/…?file=…`, some lead to a magnet.
+    func open(torrentAt link: String, title: String) {
+        guard let url = URL(string: link), Playlist.isWeb(link), !TorrentLogic.isTorrentFile(url) else { return open(link: link, title: title) }
+        close()
+        session = Session(source: .link(link), title: title, file: 0)
+        run { [self] in
+            let target = TorrentLink()
+            let source: Source
+            do {
+                source = .torrentFile(try await keepTorrentFile(url, delegate: target))
+            } catch {
+                guard let magnet = target.magnet else { throw error }
+                source = .link(magnet)
+            }
+            try Task.checkCancellation()
+            Task { self.open(source, title: title) }
+        }
+    }
+
+    /// From the history: with the list it was watched in, when that is kept.
+    func open(_ entry: HistoryEntry) {
+        var stale = false
+        let folder = entry.folder.flatMap { try? URL(resolvingBookmarkData: $0, bookmarkDataIsStale: &stale) }
+        if let folder { FolderScope.keep(folder) }
+        guard let playlist = entry.playlist(folder: folder) else { return open(entry.source, title: entry.title, file: entry.file) }
+        open(playlist)
     }
 
     /// `file` of a torrent, by default the last watched one.
@@ -174,8 +229,21 @@ final class Player: ObservableObject {
         let file = file ?? magnetFile ?? history.first { $0.source == source }?.file
         session = Session(source: source, title: title, file: file ?? 0)
         run { [self] in
-            if TorBox.key != nil, let torrent = try await torBoxInput(source) {
+            if TorBox.opensTorrents, let torrent = try await torBoxInput(source) {
                 return try await openTorBox(torrent, title: title, file: file)
+            }
+            // A link to a list of channels; one that played before is a video
+            if case .link(let link) = source, let url = URL(string: link), M3uParser.mayBeList(url), !history.contains(where: { $0.source == source }),
+               let content = try? await M3uParser.download(url), M3uParser.isList(content) {
+                return openList(content, at: url, title: title)
+            }
+            try Task.checkCancellation()
+            // As a list of one: only those have qualities
+            if case .link(let link) = source, HlsVariants.mayBeMaster(link) {
+                let entry = history.first { $0.source == source }
+                var item = Playlist.Item(url: link, title: title)
+                (item.headers, item.isLive) = (entry?.headers, entry?.isLive ?? false)
+                return open(Playlist(items: [item]))
             }
             let opened = try await openTorrent(source)
             // Another source may be on the screen already
@@ -189,6 +257,17 @@ final class Player: ObservableObject {
             session?.titles = Dictionary(uniqueKeysWithValues: zip(torrent.videos.map(\.id), names))
             try await play(video, of: torrent, title: session?.titles[video.id])
         }
+    }
+
+    /// The channels of an M3U list are chosen on the start screen; a list of one channel plays.
+    private func openList(_ content: String, at url: URL, title: String) {
+        close()
+        var entries = M3uParser.parse(content, baseURL: url)
+        // A list from the network must not lead to the files of the device or to the user's network folders
+        if !url.isFileURL { entries = entries.filter { !["file", "smb"].contains(URL(string: $0.url)?.scheme?.lowercased()) } }
+        guard !entries.isEmpty else { return fail(String(localized: "Playlist is empty")) }
+        if entries.count == 1 { return open(Playlist.fromM3u(entries, start: 0)) }
+        channels = ChannelSelection(title: title, entries: entries)
     }
 
     /// Videos from Lampa (its links live too short for the history: `onWatched` gets the positions) or from a folder, M3U, SMB, DLNA.
@@ -258,7 +337,11 @@ final class Player: ObservableObject {
         cancelSources()
         music.stop()
         seekTarget = nil
+        isChoosing = false
+        stopZap()
+        isChannelList = false
         stats = nil
+        (torrentStart, torrentHold, isHeld) = (nil, nil, false)
         failure = nil
         status = nil
         // The torrent's files are deleted when the engine and the session release it
@@ -274,6 +357,7 @@ final class Player: ObservableObject {
     }
 
     private func fail(_ message: String?) {
+        PlayLog.add("error \(PlayLog.host(logTarget)): \(message ?? "unknown")")
         failure = message ?? String(localized: "Playback failed")
         status = nil
         UIApplication.shared.isIdleTimerDisabled = false
@@ -281,15 +365,24 @@ final class Player: ObservableObject {
 
     func clearFailure() { failure = nil }
 
+    /// What the log says about the video: a link, of which only the host is written.
+    private var logTarget: String {
+        if let item { return item.url }
+        if case .link(let link) = session?.source { return link }
+        return "file:///"
+    }
+
     /// One at a time: two files of a torrent opened together would delete each other's data.
     private func run(_ work: @escaping @MainActor () async throws -> Void) {
         let previous = loading
         previous?.cancel()
         // Ends the previous load, which may be waiting for data
         engine.stop(resetDisplayCriteria: false)
+        (torrentStart, torrentHold, isHeld) = (nil, nil, false)
         // A seek meant for the previous video
         seeking?.cancel()
         seekTarget = nil
+        isChoosing = false
         failure = nil
         cancelSources()
         music.stop()
@@ -313,6 +406,7 @@ final class Player: ObservableObject {
     /// nil if the source is not a torrent.
     private func openTorrent(_ source: Source) async throws -> Torrent? {
         await TorrentServer.shared.release()
+        Torrent.maxPeers = Settings.int(.torrentPeers)
         switch source {
         case .file: return nil
         case .torrentFile(let name): return try await Torrent.open(Library.torrentFiles.appending(path: name).path)
@@ -323,8 +417,8 @@ final class Player: ObservableObject {
         }
     }
 
-    private func keepTorrentFile(_ url: URL) async throws -> String {
-        let (data, response) = try await URLSession.shared.data(from: url)
+    private func keepTorrentFile(_ url: URL, delegate: URLSessionTaskDelegate? = nil) async throws -> String {
+        let (data, response) = try await URLSession.shared.data(from: url, delegate: delegate)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 200
         guard code == 200 else {
             throw TorrentError(errorDescription: PlayerLogic.text(of: PlaybackErrorInfo(kind: .sourceRefused, message: "", underlyingCode: code)))
@@ -368,6 +462,7 @@ final class Player: ObservableObject {
     }
 
     private func load(_ video: TorrentFile, of torrent: Torrent, options: LoadOptions) async throws {
+        torrentStart = TorrentStart(limit: Settings.int(.torrentWait))
         watch(torrent)
         let stream = try await Task.detached { try torrent.stream(video) }.value
         try Task.checkCancellation()
@@ -390,6 +485,7 @@ final class Player: ObservableObject {
         guard let item, playlist.isOwn || Playlist.isWeb(item.url) || TorBox.reference(item.url) != nil else { throw URLError(.badURL) }
         session?.title = item.title
         refreshItem()
+        if isChannelList { rememberChannel() }
         var url = URL(string: item.url)
         var options = plainOptions(of: url)
         options.httpHeaders = item.headers ?? playlist.headers
@@ -405,6 +501,12 @@ final class Player: ObservableObject {
         for entry in item.subtitles {
             var link = URL(string: entry.url)
             if let reference = TorBox.reference(entry.url) { link = try? await TorBox.downloadURL(torrent: reference.torrent, file: reference.file) }
+            else if let address = link.flatMap(SmbAddress.init(url:)) {
+                let asked = Date()
+                link = try? await SMBFiles.subtitleFile(address)
+                // The server is off: no wait for each of the files. A missing file is known at once
+                if link == nil, asked.timeIntervalSinceNow < -3 { break }
+            }
             if let link { subtitles.append(ExternalSubtitleTrack(url: link, name: entry.name.isEmpty ? nil : entry.name, language: Self.language(of: entry.name))) }
         }
         // `plainOptions` has those next to a file and the added ones
@@ -434,8 +536,11 @@ final class Player: ObservableObject {
     }
 
     private func load(_ source: MediaSource, options: LoadOptions = LoadOptions()) async throws {
+        PlayLog.add("load \(PlayLog.host(logTarget))")
         var options = options
-        options.generatesBackgroundScrubPreviews = Settings.bool(.seekPreview)
+        if case .url(let url) = source { previewsBlocked = SeekPreviewLogic.isProtected(url) } else { previewsBlocked = false }
+        // The optional side reader of the still ladder is a second request for the video
+        options.generatesBackgroundScrubPreviews = Settings.bool(.seekPreview) && !previewsBlocked
         #if os(tvOS)
         options.matchContentEnabled = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.avDisplayManager.isDisplayCriteriaMatchingEnabled ?? true
@@ -474,7 +579,7 @@ final class Player: ObservableObject {
         return options
     }
 
-    /// The sound of the settings: the voice, the number of channels, the loudness.
+    /// The sound of the settings: the voice, the number of channels, the loudness, the night mode, the subwoofer of a downmix.
     /// shortcut: the loudness boost of the Android player is a fixed gain; the engine raises the quiet sources to a target, 1 dB of boost is 1 LUFS up from -26
     static func shaping() -> AudioShaping {
         var shaping = AudioShaping()
@@ -483,6 +588,8 @@ final class Player: ObservableObject {
         shaping.maxChannels = [nil, 8, 6, 4, 2][min(4, max(0, Settings.int(.outputChannels)))]
         let boost = Settings.int(.loudnessBoost) / 100
         if boost > 0 { shaping.loudnessTargetLUFS = -26 + Double(min(10, boost)) }
+        if Settings.bool(.nightMode) { shaping.compressor = .night }
+        shaping.lfeMixDB = [nil, -6, -3, 0, 3, 6][min(5, max(0, Settings.int(.lfeMix)))]
         return shaping
     }
 
@@ -515,7 +622,7 @@ final class Player: ObservableObject {
     /// The record of what is playing. A video of an own playlist has one of its own, to be opened again without the list.
     private var historyEntry: HistoryEntry? {
         guard let item, session?.playlist?.isOwn == true else { return history.first { $0.source == session?.source } }
-        guard let url = URL(string: item.url), url.isFileURL else { return history.first { $0.source == .link(item.url) } }
+        guard let url = URL(string: item.url), url.isFileURL else { return history.first { $0.source == .link(item.link) } }
         // Two bookmarks of one file may differ
         return history.first { $0.source.fileURL?.standardizedFileURL == url.standardizedFileURL }
     }
@@ -552,7 +659,19 @@ final class Player: ObservableObject {
     }
 
     private func openTorBox(_ input: (magnet: String?, file: (name: String, data: Data)?), title: String, file: Int?) async throws {
-        let torrent = try await TorBox.open(magnet: input.magnet, file: input.file) { [self] in status = $0 }
+        try await playTorBox(try await TorBox.open(magnet: input.magnet, file: input.file) { [self] in status = $0 }, title: title, file: file)
+    }
+
+    /// A torrent of the TorBox library (its files are in the account already); the last watched file unless one is chosen.
+    func open(torBox torrent: TorBox.Torrent, file: Int? = nil) {
+        close()
+        let source = Source.link("magnet:?xt=urn:btih:\(torrent.hash)")
+        let file = file ?? history.first { $0.source == source }?.file
+        session = Session(source: source, title: torrent.name, file: file ?? 0)
+        run { [self] in try await playTorBox(torrent, title: torrent.name, file: file) }
+    }
+
+    private func playTorBox(_ torrent: TorBox.Torrent, title: String, file: Int?) async throws {
         status = nil
         try Task.checkCancellation()
         let videos = torrent.videos
@@ -780,7 +899,7 @@ final class Player: ObservableObject {
         let merged = SkipSegments.combine(SkipSegments.fromChapters(container, duration: duration), externalSegments)
         if merged != segments { segments = merged }
         let list = SkipSegments.mergeChapters(container, merged, duration: duration, title: Self.chapterTitle, episode: String(localized: "Episode"))
-        if list != chapters { chapters = list }
+        if list != chapters { chapters = list; updateTrackCommands() }
     }
 
     private static func chapterTitle(_ kind: Segment.Kind) -> String {
@@ -835,6 +954,10 @@ final class Player: ObservableObject {
 
     private func watchPosition() {
         guard session != nil, engine.state == .playing || engine.state == .paused else { return skippableChanged(nil) }
+        if !isChannelList, (session?.playlist?.items.count ?? 0) > 1, engine.isLive || item?.isLive == true {
+            isChannelList = true
+            rememberChannel()
+        }
         let position = engine.clock.currentTime
         if position > lastPosition { movedSteps += 1 }
         lastPosition = position
@@ -868,6 +991,18 @@ final class Player: ObservableObject {
                 let list = SiteAPI.qualities(descriptor: address, body: body)
                 guard !list.isEmpty, let self, !Task.isCancelled, self.session?.id == id else { return }
                 self.session?.playlist?.items[index].qualities = [Playlist.Quality(name: "Auto", url: item.url)] + list
+                refreshItem()
+                if self.session?.file == index, let name = preferredQuality, let quality = list.first(where: { $0.name == name }) { switchQuality(quality) }
+            })
+        }
+        // A master playlist that Lampa gave no qualities for
+        if item.qualities.isEmpty, item.qualitySource == nil, HlsVariants.mayBeMaster(item.url), let master = URL(string: item.url) {
+            let headers = item.headers ?? session?.playlist?.headers ?? [:]
+            sources.append(Task { [weak self] in
+                guard let body = await SiteAPI.fetch(item.url, headers: headers) else { return }
+                let list = HlsVariants.qualities(body, master: master)
+                guard !list.isEmpty, let self, !Task.isCancelled, self.session?.id == id, self.session?.playlist?.items[index].url == item.url else { return }
+                self.session?.playlist?.items[index].qualities = list
                 refreshItem()
                 if self.session?.file == index, let name = preferredQuality, let quality = list.first(where: { $0.name == name }) { switchQuality(quality) }
             })
@@ -924,10 +1059,7 @@ final class Player: ObservableObject {
     private func announce() {
         guard let session else { return }
         engine.setNowPlayingMetadata(MediaMetadata(title: session.title, artist: nil, album: nil, artworkData: nil))
-        var onNext: (@MainActor () -> Void)?, onPrevious: (@MainActor () -> Void)?
-        if let next = neighbour(1) { onNext = { [weak self] in self?.play(next) } }
-        if let previous = neighbour(-1) { onPrevious = { [weak self] in self?.play(previous) } }
-        engine.setNowPlayingTrackCommands(next: onNext, previous: onPrevious)
+        updateTrackCommands()
         loadSegments()
         music.start(item?.overlay)
         guard let poster else { return }
@@ -937,6 +1069,19 @@ final class Player: ObservableObject {
             guard let self, self.session?.id == id, self.poster == poster else { return }
             self.engine.setNowPlayingMetadata(MediaMetadata(title: self.session?.title, artist: nil, album: nil, artworkData: data))
         }
+    }
+
+    /// The keys of the remote: the chapters when the video has them (the last one goes on to the next video), else the neighbour videos.
+    private func updateTrackCommands() {
+        var onNext: (@MainActor () -> Void)?, onPrevious: (@MainActor () -> Void)?
+        if !chapters.isEmpty {
+            onNext = { [weak self] in self?.nextChapter() }
+            onPrevious = { [weak self] in self?.previousChapter() }
+        } else {
+            if let next = adjacent(1) { onNext = { [weak self] in self?.play(next) } }
+            if let previous = adjacent(-1) { onPrevious = { [weak self] in self?.play(previous) } }
+        }
+        engine.setNowPlayingTrackCommands(next: onNext, previous: onPrevious)
     }
 
     // MARK: - Subtitles of the search
@@ -1005,8 +1150,13 @@ final class Player: ObservableObject {
         switch state {
         case .playing:
             UIApplication.shared.isIdleTimerDisabled = true
-        case .paused: UIApplication.shared.isIdleTimerDisabled = false
+            // The user has started it during the wait
+            if isHeld { startTorrentNow() }
+        case .paused:
+            isHeld = torrentHold != nil
+            UIApplication.shared.isIdleTimerDisabled = isHeld
         case .error:
+            PlayLog.add("engine \(engine.errorInfo.map { "\($0.kind) \($0.underlyingCode ?? 0)" } ?? "error")")
             if failure == nil, !recover() { fail(playing?.error ?? engine.errorInfo.map(PlayerLogic.text(of:))) }
         case .ended:
             // A channel has no end: the connection is gone
@@ -1049,16 +1199,98 @@ final class Player: ObservableObject {
         return episodes[index + step]
     }
 
+    /// The next or previous video; in a list of channels round the list.
+    func adjacent(_ step: Int) -> Episode? {
+        guard isChannelList, let episodes = session?.episodes, episodes.count > 1,
+              let index = episodes.firstIndex(where: { $0.id == session?.file }) else { return neighbour(step) }
+        return episodes[LiveChannels.wrapped(index, step, count: episodes.count)]
+    }
+
+    /// Left/right on a list of channels: the chosen one is shown, and it starts when the presses stop. OK starts it at once.
+    func zap(_ step: Int) {
+        guard let episodes = session?.episodes, episodes.count > 1,
+              let index = episodes.firstIndex(where: { $0.id == (zapTarget?.id ?? session?.file) }) else { return }
+        zapTarget = episodes[LiveChannels.wrapped(index, step, count: episodes.count)]
+        zapping?.cancel()
+        zapping = Task {
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled { confirmZap() }
+        }
+    }
+
+    @discardableResult func confirmZap() -> Bool {
+        guard let target = zapTarget else { return false }
+        stopZap()
+        play(target)
+        return true
+    }
+
+    func stopZap() {
+        zapping?.cancel()
+        if zapTarget != nil { zapTarget = nil }
+    }
+
+    /// The last channel of each list is the one it starts from the next time.
+    private func rememberChannel() {
+        guard let items = session?.playlist?.items, let file = session?.file, items.indices.contains(file) else { return }
+        LiveChannels.remember(items[file].link, in: items.map(\.link))
+    }
+
+    /// The whole video, or the window of a live stream that the engine can rewind.
+    var seekSpan: ClosedRange<Double>? {
+        if engine.isLive { return engine.seekableLiveRange }
+        return engine.duration > 0 ? 0...engine.duration : nil
+    }
+
+    /// The next chapter; after the last one, the next video.
+    func nextChapter() {
+        if let start = PlayerLogic.nextChapterStart(chapters, at: seekTarget ?? engine.clock.currentTime) { seek(to: start) }
+        else if let next = neighbour(1) { play(next) }
+    }
+
+    func previousChapter() {
+        if let start = PlayerLogic.previousChapterStart(chapters, at: seekTarget ?? engine.clock.currentTime) { seek(to: start) }
+    }
+
     /// Presses in a row add up, the engine seeks once they stop: a seek in a torrent is expensive.
     func seek(by seconds: Double) { seek(to: (seekTarget ?? engine.clock.currentTime) + seconds, after: .milliseconds(500)) }
 
     func seek(to seconds: Double, after delay: Duration = .zero) {
-        guard engine.duration > 0 else { return }
-        startSeek(to: min(max(0, seconds), engine.duration), after: delay)
+        guard let span = seekSpan else { return }
+        startSeek(to: min(max(span.lowerBound, seconds), span.upperBound), after: delay)
+    }
+
+    /// A press of left/right on the bar: with "seek after confirmation" only the moment is chosen.
+    func press(by seconds: Double) {
+        if Settings.bool(.seekConfirm) { choose(by: seconds) } else { seek(by: seconds) }
+    }
+
+    /// Only the moment moves; `confirmChoice` goes there. A forgotten choice is dropped after 15 s.
+    private func choose(by seconds: Double) {
+        guard let span = seekSpan else { return }
+        preview(min(max(span.lowerBound, (seekTarget ?? engine.clock.currentTime) + seconds), span.upperBound))
+        isChoosing = true
+        seeking = Task {
+            try? await Task.sleep(for: .seconds(15))
+            if !Task.isCancelled { cancelChoice() }
+        }
+    }
+
+    func confirmChoice() {
+        isChoosing = false
+        if let target = seekTarget { startSeek(to: target, after: .zero) }
+    }
+
+    func cancelChoice() {
+        guard isChoosing else { return }
+        isChoosing = false
+        seeking?.cancel()
+        seekTarget = nil
     }
 
     private func startSeek(to target: Double, after delay: Duration) {
         seekTarget = target
+        isChoosing = false
         seeking?.cancel()
         seeking = Task {
             try? await Task.sleep(for: delay)
@@ -1070,7 +1302,7 @@ final class Player: ObservableObject {
 
     /// Moves the thumb while it is dragged, without seeking.
     func preview(_ seconds: Double) {
-        guard engine.duration > 0 else { return }
+        guard seekSpan != nil else { return }
         seeking?.cancel()
         seekTarget = seconds
     }
@@ -1089,7 +1321,7 @@ final class Player: ObservableObject {
         }
         var source = session.source
         if let item, session.playlist?.isOwn == true {
-            source = .link(item.url)
+            source = .link(item.link)
             // The path of a file means nothing after a restart, the bookmark does
             if let url = URL(string: item.url), url.isFileURL {
                 guard let own = try? historyEntry?.source ?? Source(file: url) else { return }
@@ -1098,6 +1330,10 @@ final class Player: ObservableObject {
         }
         var entry = history.first { $0.source == source } ?? HistoryEntry(source: source, title: session.title)
         if let item, session.playlist?.isOwn == true { (entry.headers, entry.isLive) = (item.headers, item.isLive ? true : nil) }
+        if let playlist = session.playlist, playlist.isOwn {
+            entry.keep(playlist.items, at: session.file)
+            if let url = item.flatMap({ URL(string: $0.url) }), url.isFileURL, entry.folder == nil { entry.folder = try? url.deletingLastPathComponent().bookmarkData() }
+        }
         entry.watched(file: historyFile, title: session.title, position: engine.clock.currentTime, duration: engine.duration)
         history.removeAll { $0.source == source }
         history.insert(entry, at: 0)
@@ -1118,14 +1354,55 @@ final class Player: ObservableObject {
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 // Waits for the network thread, so not on the main one
-                let (stats, error) = await Task.detached { (torrent.stats, torrent.error) }.value
+                guard let place = self.map({ ($0.engine.clock.currentTime, $0.engine.duration, Double($0.engine.playbackRate)) }) else { return }
+                let (stats, error) = await Task.detached {
+                    (torrent.stats(position: place.0, duration: place.1, speed: place.2), torrent.error)
+                }.value
                 guard !Task.isCancelled, let self else { return }
                 self.stats = stats
+                holdStart(torrent, stats)
                 // A full disk: a waiting read would otherwise end in an unclear error
                 if let error, failure == nil { fail(error) }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+}
+
+/// Notes the magnet link that an address leads to: URLSession does not follow such a redirect.
+private final class TorrentLink: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private(set) var magnet: String?
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let link = request.url?.absoluteString, TorrentLogic.isMagnet(link) else { return completionHandler(request) }
+        magnet = link
+        completionHandler(nil)
+    }
+}
+
+extension Player {
+    private func holdStart(_ torrent: Torrent, _ stats: Torrent.Stats) {
+        guard videoLoaded, resumeQuestion == nil, failure == nil, let decision = torrentStart?.decide(
+            now: ProcessInfo.processInfo.systemUptime, position: engine.clock.currentTime, duration: engine.duration,
+            buffered: engine.bufferedPosition, speed: Double(engine.playbackRate), stats: stats) else { return }
+        guard case .wait(let percent, let seconds, let preload) = decision else { return startTorrentNow() }
+        if torrentHold == nil {
+            // The user has paused it: not ours to start
+            guard engine.state == .playing else { return }
+            engine.pause()
+        }
+        torrentHold = TorrentHold(percent: percent, seconds: seconds, isLimited: Settings.int(.torrentWait) >= 0)
+        if let preload { Task.detached { torrent.preload(preload) } }
+    }
+
+    /// Ends the wait, whoever asks. Does nothing without one.
+    func startTorrentNow() {
+        torrentStart = nil
+        if let playing { Task.detached { playing.preload(0) } }
+        guard torrentHold != nil else { return }
+        (torrentHold, isHeld) = (nil, false)
+        engine.play()
     }
 }
 

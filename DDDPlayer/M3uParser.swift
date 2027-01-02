@@ -23,6 +23,11 @@ enum M3uParser {
         return type.hasPrefix("video/") || type.hasPrefix("audio/")
     }
 
+    /// A link that may be a list, by its ending as in the Android player; any other is a video, with no extra request.
+    static func mayBeList(_ url: URL) -> Bool {
+        Playlist.isWeb(url.absoluteString) && FileBrowserLogic.isPlaylist(url.lastPathComponent)
+    }
+
     /// The text at the address; nil if it is a video or a stream without an end.
     static func download(_ url: URL, limit: Int = 32_000_000) async throws -> String? {
         let (bytes, response) = try await URLSession.shared.bytes(from: url)

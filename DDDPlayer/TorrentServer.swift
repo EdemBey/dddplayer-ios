@@ -104,6 +104,7 @@ actor TorrentServer {
     private func found(_ count: Int, of hash: String) { if hash == self.hash { peers = count } }
 
     static func open(magnet link: String, onPeers: (@Sendable (Int) -> Void)? = nil) async throws -> Torrent {
+        Torrent.maxPeers = Settings.int(.torrentPeers)
         do { return try await Torrent.open(link, onPeers: onPeers) } catch let error as URLError where error.code == .timedOut {
             throw TorrentError(errorDescription: String(localized: "No one is sharing this torrent now, or there is no connection to the network"))
         }

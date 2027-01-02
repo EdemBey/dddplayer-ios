@@ -52,13 +52,15 @@ final class Lampa: NSObject, ObservableObject {
         #else
         configuration.applicationNameForUserAgent = "Mobile/15E148 lampa_client"
         #endif
+        // The copy comes back only into an empty storage, so nothing may write before it
         configuration.userContentController.addUserScript(
-            WKUserScript(source: Self.bridge + Self.restoring(address) + Self.seeding(address) + Self.tokenFromArguments(),
+            WKUserScript(source: Self.restoring(address) + Self.bridge + Self.seeding(address) + Self.tokenFromArguments(),
                          injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         configuration.userContentController.add(WeakHandler(self), name: "ddd")
         web.navigationDelegate = self
+        web.uiDelegate = self
         web.backgroundColor = .black
         web.isOpaque = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
@@ -111,9 +113,16 @@ final class Lampa: NSObject, ObservableObject {
         case "torrent":
             let extra = (body["json"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
             let title = (extra?["title"] as? String)?.replacingOccurrences(of: "[LAMPA] ", with: "")
-            player?.open(link: link, title: title)
+            if let poster = HomePosters.poster(in: extra) { HomePosters.remember([link: poster]) }
+            player?.open(torrentAt: link, title: title ?? "")
         case "browse":
-            if Playlist.isWeb(link), let url = URL(string: link) { UIApplication.shared.open(url) }
+            if Playlist.isWeb(link), let url = URL(string: link) {
+                // Apple TV has no browser: a phone can take the address from the screen
+                UIApplication.shared.open(url) { [weak self] isOpen in if !isOpen { self?.showCode(link) } }
+            }
+        #if os(tvOS)
+        case "type": typeText()
+        #endif
         case "exit": onExit()
         case "save": try? Data((body["json"] as? String ?? "").utf8).write(to: Self.backup(address), options: .atomic)
         case "http":
@@ -125,6 +134,37 @@ final class Lampa: NSObject, ObservableObject {
         default: break
         }
     }
+
+    private func showCode(_ link: String) {
+        run("""
+            (function(link){var box=$('<div style="text-align:center"><div style="width:16em;height:16em;margin:0 auto 1em;padding:1em;background:#fff"></div>'
+            +'<div style="word-break:break-all"></div></div>');
+            box.children().last().text(link);
+            var back=Lampa.Controller.enabled().name;
+            Lampa.Modal.open({title:'',html:box,size:'medium',onBack:function(){Lampa.Modal.close();Lampa.Controller.toggle(back)}});
+            Lampa.Utils.qrcode(link,box.children().first(),function(){box.children().first().remove()})})(\(Self.json(link)))
+            """)
+    }
+
+    private func present(_ alert: UIAlertController) {
+        guard var top = web.window?.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        top.present(alert, animated: true)
+    }
+
+    #if os(tvOS)
+    /// The system's keyboard instead of Lampa's own: it has dictation, and an iPhone nearby can type into it.
+    private func typeText() {
+        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
+        alert.addTextField()
+        alert.addAction(UIAlertAction(title: String(localized: "Done"), style: .default) { [weak self, weak alert] _ in
+            guard let text = alert?.textFields?.first?.text, !text.isEmpty else { return }
+            self?.run("window.voiceResult&&voiceResult(\(Self.json(text)))")
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+        present(alert)
+    }
+    #endif
 
     private static func json(_ value: Any) -> String {
         (try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
@@ -145,7 +185,8 @@ final class Lampa: NSObject, ObservableObject {
         httpReq:function(json,index){post('http',{json:json,index:index})},
         getResp:function(index){var a=answers[index];delete answers[index];return a||''},
         supportsHttpBodyEncoding:function(encoding){return encoding=='base64'},
-        clearDefaultPlayer:function(){},updateChannel:function(){},voiceStart:function(){},getAdvertisingId:function(){return ''}
+        clearDefaultPlayer:function(){},updateChannel:function(){},
+        voiceStart:function(){post('type',{})},getAdvertisingId:function(){return ''}
         };
         window.dddAnswer=function(index,text,success){answers[index]=text;Lampa.Android.httpCall(index,success?'complite':'error')};
         \(touchDefaults)
@@ -211,7 +252,11 @@ final class Lampa: NSObject, ObservableObject {
     private static var touchDefaults: String {
         #if os(tvOS)
         // WebKit reports touch points here too, and Lampa's defaults.js would take the Apple TV for a phone
-        "try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0}})}catch(e){}"
+        // A text field of a page gets no keyboard here, and Lampa picks one by itself: the keys of Lampa work with the remote
+        """
+        try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0}})}catch(e){}
+        try{if(!localStorage.getItem('keyboard_type'))localStorage.setItem('keyboard_type','lampa')}catch(e){}
+        """
         #else
         """
         try{if(!localStorage.getItem('navigation_type')){localStorage.setItem('navigation_type','touch');
@@ -228,6 +273,37 @@ extension Lampa: WKNavigationDelegate {
 
     /// The system takes the memory of a page, for example while the app is in the background.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { reload() }
+}
+
+/// Without these `alert` and `confirm` of a page do nothing.
+extension Lampa: WKUIDelegate {
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping () -> Void) {
+        ask(message, canCancel: false, frame) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping (Bool) -> Void) {
+        ask(message, canCancel: true, frame, completionHandler)
+    }
+
+    /// WebKit stops the app if nobody answers.
+    private func ask(_ message: String, canCancel: Bool, _ frame: WKFrameInfo, _ answer: @escaping (Bool) -> Void) {
+        guard frame.isMainFrame, let window = web.window, window.rootViewController != nil else { return answer(false) }
+        let reply = Reply(answer)
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .default) { _ in reply.give(true) })
+        if canCancel { alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel) { _ in reply.give(false) }) }
+        present(alert)
+    }
+}
+
+/// Answers "no" when the alert goes away unanswered: UIKit does not show one over a screen that is closing.
+private final class Reply {
+    private var answer: ((Bool) -> Void)?
+    init(_ answer: @escaping (Bool) -> Void) { self.answer = answer }
+    func give(_ value: Bool) { answer?(value); answer = nil }
+    deinit { answer?(false) }
 }
 
 /// WebKit keeps its message handlers forever.

@@ -15,6 +15,9 @@ enum TorBox {
         }
     }
 
+    /// With a key, torrents open through TorBox, unless the user turned that off.
+    static var opensTorrents: Bool { key != nil && Settings.bool(.torBoxOpenTorrents) }
+
     // MARK: - Models
 
     struct File: Equatable {
@@ -159,6 +162,16 @@ enum TorBox {
         let data = try parse(try await send(authorized("/user/me", key: key)))["data"] as? [String: Any]
         guard let data else { throw APIError(detail: "Invalid user response") }
         return (data["email"] as? String ?? "", JSON.int(data["plan"]) ?? 0, data["is_active"] as? Bool ?? false)
+    }
+
+    /// What the settings tell about a key: the account, or what is wrong with it.
+    static func status(of key: String) async -> (text: String, isValid: Bool) {
+        do {
+            let account = try await check(key)
+            return account.email.isEmpty ? (String(localized: "TorBox connected"), true) : (String(localized: "TorBox connected (\(account.email))"), true)
+        } catch {
+            return (String(localized: "TorBox: \(error.localizedDescription)"), false)
+        }
     }
 
     /// One torrent by `id`, or all of them.

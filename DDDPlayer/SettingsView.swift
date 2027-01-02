@@ -1,4 +1,5 @@
 import SwiftUI
+import Torrent
 
 private enum SettingsCategory: String, Hashable {
     case playback, interface, video, audio, subtitles, segments, controls, application, subtitleStyle
@@ -283,8 +284,15 @@ private struct PlaybackSettings: View {
     @AppStorage(Settings.Key.resumeMode.rawValue) private var resumeMode = 0
     @AppStorage(Settings.Key.seekStep.rawValue) private var seekStep = 5000
     @AppStorage(Settings.Key.seekPreview.rawValue) private var seekPreview = false
+    @AppStorage(Settings.Key.seekPreviewStyle.rawValue) private var previewStyle = 0
     @AppStorage(Settings.Key.defaultSpeed.rawValue) private var defaultSpeed = 1.0
     @AppStorage(Settings.Key.customSpeed.rawValue) private var customSpeed = 1.1
+    @AppStorage(Settings.Key.torrentWait.rawValue) private var torrentWait = -1
+    @AppStorage(Settings.Key.torrentPeers.rawValue) private var torrentPeers = 60
+
+    private static let waits: [(String, Int)] = [("Until smooth playback", -1), ("Do not wait", 0)] + [10, 20, 30, 60, 120, 300].map {
+        (String(localized: "No longer than \(Duration.seconds($0).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)))"), $0)
+    }
 
     private let seekSteps: [Int] = [500] + (1...60).map { $0 * 1000 }
 
@@ -296,6 +304,9 @@ private struct PlaybackSettings: View {
                 ], value: $resumeMode)
                 ChoiceRow(title: "Seek step", options: seekSteps.map { (seconds(Double($0) / 1000), $0) }, value: $seekStep)
                 ToggleRow(title: "Preview while seeking", detail: "Shows a film strip of frames around the moment you seek to", value: $seekPreview)
+                if seekPreview {
+                    ChoiceRow(title: "Preview look", options: [("Single frame", 0), ("Three frames", 1), ("Sliding strip", 2)], value: $previewStyle)
+                }
             } header: {
                 #if os(iOS)
                 Text("Playback")
@@ -306,6 +317,18 @@ private struct PlaybackSettings: View {
                 customSpeedRow
             } footer: {
                 SectionNote("Playback starts at this speed; live streams always play at 1.00x.")
+            }
+            Section {
+                ChoiceRow(title: "Wait before the start", options: Self.waits, value: $torrentWait)
+            } header: {
+                SectionTitle(title: Text("Torrents"))
+            } footer: {
+                SectionNote("The speed of a torrent is compared with the bitrate of the film. \"Until smooth playback\" waits until the rest can play without stops: with a slow torrent or a heavy film it may take minutes. Otherwise the film starts sooner, but may stop to load.")
+            }
+            Section {
+                ChoiceRow(title: "Maximum peers", options: TorrentLogic.maxPeersOptions.map { ($0 == 0 ? "Auto" : "\($0)", $0) }, value: $torrentPeers)
+            } footer: {
+                SectionNote("More peers are not always faster: slow ones hold the pieces the player waits for. \"Auto\" starts with 60 and adds more while the speed is too low for the film and they help. Applies to the next torrent you open.")
             }
         }
         .page(.playback)
@@ -436,6 +459,8 @@ private struct AudioSettings: View {
     @AppStorage(Settings.Key.voiceBoost.rawValue) private var voiceBoost = 0
     @AppStorage(Settings.Key.outputChannels.rawValue) private var outputChannels = 0
     @AppStorage(Settings.Key.loudnessBoost.rawValue) private var loudnessBoost = 0
+    @AppStorage(Settings.Key.nightMode.rawValue) private var nightMode = false
+    @AppStorage(Settings.Key.lfeMix.rawValue) private var lfeMix = 0
     @AppStorage(Settings.Key.audioMemory.rawValue) private var audioMemory = 1
     @AppStorage(Settings.Key.audioLanguage.rawValue) private var audioLanguage = ""
 
@@ -449,6 +474,10 @@ private struct AudioSettings: View {
                     ("As source", 0), ("7.1", 1), ("5.1", 2), ("4.0", 3), ("2.0", 4),
                 ], value: $outputChannels)
                 ChoiceRow(title: "Volume boost", options: [("Off", 0)] + stride(from: 200, through: 1000, by: 200).map { ("+\($0 / 100) dB", $0) }, value: $loudnessBoost)
+                ToggleRow(title: "Night mode", detail: "Quiet speech louder, loud scenes quieter", value: $nightMode)
+                ChoiceRow(title: "Subwoofer in downmix", options: [("Off", 0), ("-6 dB", 1), ("-3 dB", 2), ("0 dB", 3), ("+3 dB", 4), ("+6 dB", 5)], value: $lfeMix)
+            } footer: {
+                SectionNote("The subwoofer is heard when Output channels is 4.0 or 2.0")
             }
             Section {
                 ChoiceRow(title: "Remember audio track", options: [
@@ -686,6 +715,8 @@ private struct SegmentSettings: View {
 private struct ControlSettings: View {
     @AppStorage(Settings.Key.upAction.rawValue) private var upAction = 3
     @AppStorage(Settings.Key.okAction.rawValue) private var okAction = 1
+    @AppStorage(Settings.Key.seekConfirm.rawValue) private var seekConfirm = false
+    @AppStorage(Settings.Key.liveMode.rawValue) private var liveMode = false
     @AppStorage(Settings.Key.swipeAction.rawValue) private var swipeAction = 2
     @AppStorage(Settings.Key.volumeBrightness.rawValue) private var volumeBrightness = true
     @AppStorage(Settings.Key.confirmExit.rawValue) private var confirmExit = true
@@ -694,12 +725,16 @@ private struct ControlSettings: View {
     var body: some View {
         Form {
             Section {
+                #if os(tvOS)
                 ChoiceRow(title: "'Up' Button Action", options: [
                     ("Nothing", 0), ("Quick Settings Panel", 1), ("Settings Menu (Side)", 2), ("Info panel, then side menu", 3),
                 ], value: $upAction)
                 ChoiceRow(title: "'OK' Button Action", options: [
                     ("Toggle Pause", 0), ("Pause + Panel", 1), ("Show Panel", 2),
                 ], value: $okAction)
+                ToggleRow(title: "Seek after confirmation", detail: "On the remote ←/→ only choose the moment: OK goes there, Back cancels. Handy with previews", value: $seekConfirm)
+                ToggleRow(title: "Live Mode Controls", detail: "For playlists with a live stream: OK - playlist, Left/Right - switch channels, Up - info panel", value: $liveMode)
+                #endif
                 #if os(iOS)
                 ChoiceRow(title: "Horizontal swipe", options: [
                     ("None", 0), ("Seek", 1), ("Exit or Prev/Next", 2), ("Exit or Next", 3),
@@ -724,6 +759,8 @@ private struct AppSettings: View {
     @State private var confirmingReset = false
     @State private var resetDone = false
     @State private var torBoxKey = TorBox.key ?? ""
+    @State private var torBoxStatus: (text: String, isValid: Bool)?
+    @AppStorage(Settings.Key.torBoxOpenTorrents.rawValue) private var torBoxOpens = true
     @State private var openSubtitlesKey = OpenSubtitles.key ?? ""
 
     private var version: String {
@@ -736,6 +773,20 @@ private struct AppSettings: View {
         Form {
             Section {
                 SecureField("TorBox", text: $torBoxKey).onChange(of: torBoxKey) { TorBox.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }.fieldRow()
+                    // A second of quiet after the last character: no request for each one
+                    .task(id: torBoxKey) {
+                        torBoxStatus = nil
+                        let key = torBoxKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !key.isEmpty, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                        let status = await TorBox.status(of: key)
+                        if !Task.isCancelled { torBoxStatus = status }
+                    }
+                if let torBoxStatus {
+                    Text(torBoxStatus.text).foregroundStyle(torBoxStatus.isValid ? .green : .red)
+                }
+                if !torBoxKey.isEmpty {
+                    ToggleRow(title: "Open torrents through TorBox", detail: "Send opened magnet links and .torrent files to TorBox instead of the built-in torrent client", value: $torBoxOpens)
+                }
                 SecureField("OpenSubtitles.com", text: $openSubtitlesKey).onChange(of: openSubtitlesKey) { OpenSubtitles.key = $1.trimmingCharacters(in: .whitespacesAndNewlines) }.fieldRow()
             } header: {
                 SectionTitle(title: Text("API keys"))

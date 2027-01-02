@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds Torrent/libtorrent.xcframework (static, arm64) for iOS, tvOS, their simulators and macOS (for `swift test`).
 # PLATFORMS="ios tvos" builds only these (the release IPAs need no more).
-# Same libtorrent commit and patch as the Android player; OpenSSL is the one Torrent/Package.swift links.
+# Same libtorrent commit and patch as the Android player (EdemBey/libtorrent4j, branch dddplayer-seek): CTorrent needs the patch,
+# a stock libtorrent would take its start block for a deadline. OpenSSL is the one Torrent/Package.swift links.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -15,11 +16,15 @@ mkdir -p build && cd build
 [ -f boost.tar.gz ] || curl -fL -o boost.tar.gz https://archives.boost.io/release/1.89.0/source/boost_1_89_0.tar.gz
 echo "$BOOST_SHA  boost.tar.gz" | shasum -a 256 -c -
 [ -d boost_1_89_0/boost ] || tar xzf boost.tar.gz boost_1_89_0/boost
-if [ ! -d libtorrent ]; then
+patch=$(shasum -a 256 < "$ROOT/patches/libtorrent-seek.patch")
+if [ "$patch" != "$(cat libtorrent/.patch 2>/dev/null)" ]; then
+  rm -rf libtorrent.tmp
   git clone -q https://github.com/arvidn/libtorrent.git libtorrent.tmp
   git -C libtorrent.tmp checkout -q "$LT_COMMIT"
   git -C libtorrent.tmp submodule update -q --init deps/try_signal deps/asio-gnutls
-  git -C libtorrent.tmp apply "$ROOT/patches/libtorrent-connect.patch"
+  git -C libtorrent.tmp apply "$ROOT/patches/libtorrent-seek.patch"
+  echo "$patch" > libtorrent.tmp/.patch
+  rm -rf libtorrent
   mv libtorrent.tmp libtorrent
 fi
 for l in Libssl:ff5ffd43d015d7285fd37e4a3145b25cbd8d2842740bd629a711c299a20e226a Libcrypto:593283be2a90f7fd66f6e6ed331b2f099cf403e0926fe3b4ac09a7062b793965; do
@@ -34,7 +39,7 @@ build() { # name, sdk, CMake system, minimum OS, OpenSSL slice
   local ssl=$fw/Libssl.xcframework/$slice/Libssl.framework crypto=$fw/Libcrypto.xcframework/$slice/Libcrypto.framework
   cmake -S libtorrent -B "lt-$1" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME="$3" \
     -DCMAKE_OSX_SYSROOT="$2" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$4" \
-    -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_FLAGS="-fvisibility=hidden" -DBUILD_SHARED_LIBS=OFF -Ddeprecated-functions=OFF \
+    -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_FLAGS="-fvisibility=hidden -ffile-prefix-map=$ROOT=." -DBUILD_SHARED_LIBS=OFF -Ddeprecated-functions=OFF \
     -Dpython-bindings=OFF -DBoost_INCLUDE_DIR="$fw/boost_1_89_0" -DBOOST_ROOT="$fw/boost_1_89_0" -DBoost_NO_BOOST_CMAKE=ON \
     -DCMAKE_DISABLE_FIND_PACKAGE_GnuTLS=ON -DOPENSSL_INCLUDE_DIR="$ssl/Headers" \
     -DOPENSSL_SSL_LIBRARY="$ssl/Libssl" -DOPENSSL_CRYPTO_LIBRARY="$crypto/Libcrypto" > "lt-$1.log" 2>&1

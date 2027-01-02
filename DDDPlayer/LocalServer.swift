@@ -16,7 +16,15 @@ final class LocalServer: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "ddd.lampa.server", attributes: .concurrent)
     private var listener: NWListener?
-    private var checkListeners: [String: NWListener] = [:] // only the actor Turbo touches them
+    private var checkListeners: [String: NWListener] = [:]
+    /// Turbo and the log of the player share the listeners
+    private let checkLock = NSLock()
+    /// Answers on the addresses of `openCheck` instead of Turbo's page: the log of the player (`LogShare`).
+    var checkPage: (@Sendable (String) -> HTTPReply?)? {
+        get { checkLock.withLock { logPage } }
+        set { checkLock.withLock { logPage = newValue } }
+    }
+    private var logPage: (@Sendable (String) -> HTTPReply?)?
     private(set) var baseURL: URL?
 
     private init() {}
@@ -78,6 +86,8 @@ final class LocalServer: @unchecked Sendable {
 
     /// Another address, where only the page of Turbo's checkbox answers. `host` is this device or its address in the home network.
     func openCheck(at host: String) -> String? {
+        checkLock.lock()
+        defer { checkLock.unlock() }
         if checkListeners[host]?.state != .ready {
             checkListeners[host]?.cancel()
             let parameters = NWParameters.tcp
@@ -87,7 +97,11 @@ final class LocalServer: @unchecked Sendable {
         return checkListeners[host]?.port.map { "http://\(host):\($0.rawValue)" }
     }
 
+    /// Stays open while the log is on the screen.
     func closeCheck() {
+        checkLock.lock()
+        defer { checkLock.unlock() }
+        guard logPage == nil else { return }
         checkListeners.values.forEach { $0.cancel() }
         checkListeners = [:]
     }
@@ -162,7 +176,9 @@ final class LocalServer: @unchecked Sendable {
         let base = baseURL?.absoluteString ?? "http://127.0.0.1:\(listener?.port?.rawValue ?? 0)"
         Task { [weak self] in
             guard let self else { return }
-            let reply = if isCheck {
+            let reply = if isCheck, let page = self.checkPage?(path) {
+                page
+            } else if isCheck {
                 await Turbo.shared.check(method: method, path: path, target: target, headers: headers, body: body)
             } else if let turbo = await Turbo.shared.route(path: path, target: target, params: params, headers: headers, base: base) {
                 turbo

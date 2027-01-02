@@ -6,10 +6,11 @@ enum SiteAPI {
     static let maxBytes = 2 * 1024 * 1024
 
     /// The answer as text, nil on any failure. A link to the video itself by mistake must not be read into memory whole.
-    static func fetch(_ link: String) async -> String? {
+    static func fetch(_ link: String, headers: [String: String] = [:]) async -> String? {
         guard Playlist.isWeb(link), let url = URL(string: link) else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode, http.expectedContentLength <= maxBytes else { return nil }

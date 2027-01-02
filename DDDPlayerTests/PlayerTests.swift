@@ -157,6 +157,11 @@ func folderGoesToTheHistory() async throws {
     player.open(saved.source, title: saved.title)
     try await wait("goes on without the list") { player.engine.state == .playing && player.engine.clock.currentTime >= 20 }
     player.close()
+    // The history keeps the list: the next file is there after the resume
+    player.open(saved)
+    try await wait("goes on with the list") { player.engine.state == .playing && player.engine.clock.currentTime >= 20 }
+    #expect(player.neighbour(1)?.title == "2.mkv", "the next file of the folder")
+    player.close()
     player.open(Playlist(items: items))
     try await wait("goes on in the list") { player.engine.state == .playing && player.engine.clock.currentTime >= 20 }
     player.close()

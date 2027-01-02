@@ -24,13 +24,17 @@ struct HomeView: View {
     @State private var addingDlna = false
     @State private var dlnaAddress = ""
     @State private var historyExpanded = false
+    @State private var torrentsExpanded = false
     @State private var confirmClearHistory = false
+    @State private var hasTorBoxKey = TorBox.key != nil
     #if os(iOS)
     @State private var isPicking = false
     @State private var picksFolder = false
+    @State private var savedFolders = SavedFolders.list
     #endif
 
-    private var history: [HistoryEntry] { player.history }
+    private var history: [HistoryEntry] { player.history.filter { !$0.source.isTorrent } }
+    private var torrentHistory: [HistoryEntry] { player.history.filter { $0.source.isTorrent } }
 
     private var dlnaServers: [DlnaServer] {
         var servers = DlnaServers.saved
@@ -63,7 +67,7 @@ struct HomeView: View {
         // One importer: SwiftUI keeps only the last one of a view
         .fileImporter(isPresented: $isPicking, allowedContentTypes: picksFolder ? [.folder] : [.item]) { result in
             guard case .success(let url) = result else { return }
-            if picksFolder { openFolder(url) } else { player.open(file: url) }
+            if picksFolder { saveFolder(url) } else { player.open(file: url) }
         }
         #endif
         .fullScreenCover(item: Binding(get: { player.session }, set: { if $0 == nil { player.close() } })) { _ in
@@ -88,6 +92,15 @@ struct HomeView: View {
                 startPlaylist(selection.entries, start: index)
             }
         }
+        // The player screen of a link that turned out to be a list is still on its way out
+        .onReceive(player.$channels.compactMap { $0 }) { selection in
+            Task {
+                // Not at once: the assignment that is being published would put it back
+                player.channels = nil
+                try? await Task.sleep(for: .milliseconds(500))
+                channels = selection
+            }
+        }
         .onChange(of: showingSettings) { _, shown in if !shown { refresh() } }
         .onAppear { refresh() }
     }
@@ -109,7 +122,8 @@ struct HomeView: View {
                             .accessibilityLabel(Text("Settings"))
                     }
                     .focusSection()
-                    if !history.isEmpty { historyShelf }
+                    if !history.isEmpty { historyShelf("Continue watching", history) }
+                    if !torrentHistory.isEmpty { historyShelf("Torrents", torrentHistory) }
                     watchShelf
                     playlistShelf
                     networkShelf
@@ -128,10 +142,10 @@ struct HomeView: View {
         }
     }
 
-    private var historyShelf: some View {
-        TVShelf(title: "Continue watching") {
-            ForEach(history, id: \.source) { entry in
-                Button { player.open(entry.source, title: entry.title, file: entry.file) } label: { HistoryCard(entry: entry, poster: HomePosters.poster(for: entry.source)) }
+    private func historyShelf(_ title: LocalizedStringKey, _ entries: [HistoryEntry]) -> some View {
+        TVShelf(title: title) {
+            ForEach(entries, id: \.source) { entry in
+                Button { player.open(entry) } label: { HistoryCard(entry: entry, poster: entry.poster ?? HomePosters.poster(for: entry.source)) }
                     .buttonStyle(.borderless)
                     .contextMenu {
                         Button("Remove", systemImage: "trash", role: .destructive) { removeHistory(entry) }
@@ -151,6 +165,10 @@ struct HomeView: View {
                     }
             }
             TVTile(icon: "link", title: Text("Open a link"), detail: "HTTP · Magnet", tint: .blue) { askingLink = true }
+            if hasTorBoxKey {
+                NavigationLink { TorBoxLibraryView(player: player) } label: { TVTileLabel(icon: "icloud.fill", title: Text(verbatim: "TorBox"), tint: .mint) }
+                    .buttonStyle(.card)
+            }
         }
     }
 
@@ -232,6 +250,9 @@ struct HomeView: View {
                         }
                     }
                 }
+                if hasTorBoxKey {
+                    Section { NavigationLink { TorBoxLibraryView(player: player) } label: { Label { Text(verbatim: "TorBox") } icon: { Image(systemName: "icloud") } } }
+                }
                 playlistsSection
                 if !dlnaServers.isEmpty || dlnaSearching {
                     dlnaSection
@@ -241,8 +262,14 @@ struct HomeView: View {
                     }
                 }
                 smbSection
+                #if os(iOS)
+                if !savedFolders.isEmpty { foldersSection }
+                #endif
                 if !history.isEmpty {
-                    historySection
+                    historySection("Continue watching", history, expanded: $historyExpanded, clears: true)
+                }
+                if !torrentHistory.isEmpty {
+                    historySection("Torrents", torrentHistory, expanded: $torrentsExpanded, clears: false)
                 }
             }
             .navigationTitle("DDD Player")
@@ -296,6 +323,20 @@ struct HomeView: View {
     // MARK: - Sections
 
     #if os(iOS)
+    private var foldersSection: some View {
+        Section("Folders") {
+            ForEach(savedFolders) { folder in
+                NavigationLink { SavedFolderView(folder: folder, player: player) } label: { Label(folder.name, systemImage: "folder") }
+                    .contextMenu {
+                        Button("Remove", systemImage: "trash", role: .destructive) {
+                            SavedFolders.remove(folder.id)
+                            savedFolders = SavedFolders.list
+                        }
+                    }
+            }
+        }
+    }
+
     private var playlistsSection: some View {
         Section("Playlists") {
             ForEach(savedPlaylists) { playlist in
@@ -395,25 +436,26 @@ struct HomeView: View {
         }
     }
 
-    private var historySection: some View {
+    private func historySection(_ title: LocalizedStringKey, _ all: [HistoryEntry], expanded: Binding<Bool>, clears: Bool) -> some View {
         Section {
-            let all = history
-            let visible = historyExpanded ? all : Array(all.prefix(3))
+            let visible = expanded.wrappedValue ? all : Array(all.prefix(3))
             ForEach(visible, id: \.source) { entry in
-                Button { player.open(entry.source, title: entry.title, file: entry.file) } label: { HistoryRow(entry: entry, poster: HomePosters.poster(for: entry.source)) }
+                Button { player.open(entry) } label: { HistoryRow(entry: entry, poster: entry.poster ?? HomePosters.poster(for: entry.source)) }
                     .contextMenu {
                         Button("Remove", systemImage: "trash", role: .destructive) { removeHistory(entry) }
                         Button("Clear all", systemImage: "trash.fill", role: .destructive) { confirmClearHistory = true }
                     }
             }
             if all.count > 3 {
-                Button(historyExpanded ? "Collapse" : "All history (\(all.count))") {
-                    historyExpanded.toggle()
+                Button(expanded.wrappedValue ? "Collapse" : "All history (\(all.count))") {
+                    expanded.wrappedValue.toggle()
                 }
             }
-            Button("Clear all history", systemImage: "trash", role: .destructive) { confirmClearHistory = true }
+            if clears {
+                Button("Clear all history", systemImage: "trash", role: .destructive) { confirmClearHistory = true }
+            }
         } header: {
-            Text("Continue watching")
+            Text(title)
         }
     }
     #endif
@@ -425,8 +467,12 @@ struct HomeView: View {
         // simctl launch <device> io.github.edembey.dddplayer -openSettings 1
         if UserDefaults.standard.bool(forKey: "openSettings") { showingSettings = true }
         #endif
+        hasTorBoxKey = TorBox.key != nil
         savedPlaylists = SavedPlaylists.list
         smbServers = SmbServers.list
+        #if os(iOS)
+        savedFolders = SavedFolders.list
+        #endif
     }
 
     private func editLampa() {
@@ -475,23 +521,13 @@ struct HomeView: View {
     }
 
     #if os(iOS)
-    private func openFolder(_ url: URL) {
-        FolderScope.keep(url)
-        let urls = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey])) ?? []
-        let entries = urls.map { file -> FileEntry in
-            let values = try? file.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-            return FileEntry(name: file.lastPathComponent, path: file.path, isDirectory: values?.isDirectory ?? false, size: Int64(values?.fileSize ?? 0))
-        }
-        let videos = FileBrowserLogic.visibleEntries(entries).filter(\.isVideo)
-        guard !videos.isEmpty else {
-            errorMessage = String(localized: "No videos here")
-            return
-        }
-        let items = videos.map { entry in
-            Playlist.Item(url: URL(fileURLWithPath: entry.path).absoluteString, title: entry.name.split(separator: ".", omittingEmptySubsequences: false).dropLast().joined(separator: "."))
-        }
-        let playlist = Playlist(items: items, start: 0)
-        player.open(playlist)
+    /// The folder stays on the start screen: the bookmark outlives the restart.
+    private func saveFolder(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let bookmark = try? url.bookmarkData() else { return errorMessage = String(localized: "Could not open") }
+        SavedFolders.put(SavedFolder(name: url.lastPathComponent, bookmark: bookmark))
+        savedFolders = SavedFolders.list
     }
     #endif
 
@@ -554,20 +590,13 @@ private struct ChannelListView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let last = LiveChannels.last(in: entries.map(\.url)) {
+                    Section { row(last, entries[last]) } header: { SectionTitle(title: Text("Continue watching")) }
+                }
                 ForEach(sections, id: \.group) { section in
                     Section {
                         ForEach(section.items, id: \.offset) { pair in
-                            Button {
-                                onSelect(pair.offset)
-                                dismiss()
-                            } label: {
-                                HStack(spacing: ChannelLogo.size / 3) {
-                                    ChannelLogo(url: pair.item.poster)
-                                    Text(pair.item.title?.isEmpty == false ? pair.item.title! : HomeLogic.defaultStreamTitle(pair.item.url))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                }
-                            }
+                            row(pair.offset, pair.item)
                         }
                     } header: {
                         SectionTitle(title: Text(section.group.isEmpty ? String(localized: "Channels") : section.group))
@@ -580,6 +609,20 @@ private struct ChannelListView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
             #endif
+        }
+    }
+
+    private func row(_ index: Int, _ item: M3uItem) -> some View {
+        Button {
+            onSelect(index)
+            dismiss()
+        } label: {
+            HStack(spacing: ChannelLogo.size / 3) {
+                ChannelLogo(url: item.poster)
+                Text(item.title?.isEmpty == false ? item.title! : HomeLogic.defaultStreamTitle(item.url))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+            }
         }
     }
 }
@@ -748,18 +791,23 @@ private struct SmbServerEditor: View {
     }
 }
 
-/// Folder browser for an SMB share; its videos open as a playlist.
-private struct SmbBrowseView: View {
-    let server: SmbServer
-    let address: SmbAddress
-    let player: Player
-    @State private var entries: [SmbEntry]?
-    @State private var error: String?
+/// The rows of a folder of a share or of the device: subfolders open inside, videos play as a playlist.
+struct FolderList<Child: View>: View {
+    let title: Text
+    let icon: String
+    var detail: Text?
+    let id: AnyHashable
+    /// The lists (.m3u) are shown too.
+    var showsLists = false
+    let load: () async throws -> [FileEntry]
+    let child: (FileEntry) -> Child
+    /// The tapped row and all the files of the folder.
+    let play: (FileEntry, [FileEntry]) -> Void
+    @State var entries: [FileEntry]?
+    @State var error: String?
 
     private var sorted: [FileEntry] {
-        let list = entries ?? []
-        let visible = FileBrowserLogic.visibleEntries(list.map { FileEntry(name: $0.name, path: $0.name, isDirectory: $0.isDirectory, size: $0.size) })
-        return visible.filter { $0.isDirectory || $0.isVideo }
+        FileBrowserLogic.visibleEntries(entries ?? []).filter { $0.isDirectory || $0.isVideo || (showsLists && $0.isPlaylist) }
     }
 
     var body: some View {
@@ -775,18 +823,17 @@ private struct SmbBrowseView: View {
             }
             ForEach(sorted, id: \.name) { entry in
                 if entry.isDirectory {
-                    let child = SmbAddress(host: address.host, port: address.port, share: address.share, path: SmbLogic.childPath(address.path, entry.name))
                     NavigationLink {
-                        SmbBrowseView(server: server, address: child, player: player)
+                        child(entry)
                     } label: {
                         Label(entry.name, systemImage: "folder")
                     }
                 } else {
                     Button {
-                        play(entry)
+                        play(entry, entries ?? [])
                     } label: {
                         HStack {
-                            Label(entry.name, systemImage: "film")
+                            Label(entry.name, systemImage: entry.isPlaylist ? "list.and.film" : "film")
                             Spacer()
                             Text(FileBrowserLogic.formatSize(entry.size, units: FileBrowserLogic.sizeUnits))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -798,24 +845,53 @@ private struct SmbBrowseView: View {
                 Text("No videos here").foregroundStyle(.secondary)
             }
         }
-        .page(Text(verbatim: address.path.split(separator: "/").last.map(String.init) ?? server.name), icon: "externaldrive.connected.to.line.below.fill", detail: Text(verbatim: SmbLogic.format(address)))
-        .task(id: address) {
+        .page(title, icon: icon, detail: detail)
+        .task(id: id) {
             entries = nil
             error = nil
             do {
-                entries = try await SmbBrowser.list(address, server: server)
+                entries = try await load()
             } catch {
                 self.error = String(localized: "Could not open") + ": \(error.localizedDescription)"
             }
         }
     }
+}
 
-    /// The videos of the folder are the playlist.
-    private func play(_ entry: FileEntry) {
-        let videos = sorted.filter { !$0.isDirectory }
+/// Folder browser for an SMB share; its videos open as a playlist.
+private struct SmbBrowseView: View {
+    let server: SmbServer
+    let address: SmbAddress
+    let player: Player
+
+    private func child(_ name: String) -> SmbAddress {
+        SmbAddress(host: address.host, port: address.port, share: address.share, path: SmbLogic.childPath(address.path, name))
+    }
+
+    var body: some View {
+        FolderList(title: Text(verbatim: address.path.split(separator: "/").last.map(String.init) ?? server.name),
+                   icon: "externaldrive.connected.to.line.below.fill", detail: Text(verbatim: SmbLogic.format(address)), id: address) {
+            try await SmbBrowser.list(address, server: server).map { FileEntry(name: $0.name, path: $0.name, isDirectory: $0.isDirectory, size: $0.size) }
+        } child: { entry in
+            SmbBrowseView(server: server, address: child(entry.name), player: player)
+        } play: { entry, all in
+            play(entry, all)
+        }
+    }
+
+    /// The videos of the folder are the playlist, with the subtitles next to them.
+    private func play(_ entry: FileEntry, _ all: [FileEntry]) {
+        let videos = FileBrowserLogic.visibleEntries(all).filter(\.isVideo)
+        let names = all.map(\.name)
         let items = videos.compactMap { video in
-            SmbAddress(host: address.host, port: address.port, share: address.share, path: SmbLogic.childPath(address.path, video.name)).url
-                .map { Playlist.Item(url: $0.absoluteString, title: ($0.lastPathComponent as NSString).deletingPathExtension) }
+            child(video.name).url.map { link in
+                let base = (video.name as NSString).deletingPathExtension
+                // The middle of the name is the name of the track: movie.ru.srt is "ru"
+                let subtitles = SmbLogic.subtitlesFor(videoName: video.name, fileNames: names).compactMap { file in
+                    child(file).url.map { Playlist.Subtitles(name: SmbLogic.subtitleTag(file, base: base), url: $0.absoluteString) }
+                }
+                return Playlist.Item(url: link.absoluteString, title: base, subtitles: subtitles)
+            }
         }
         player.open(Playlist(items: items, start: videos.firstIndex { $0.name == entry.name } ?? 0))
     }

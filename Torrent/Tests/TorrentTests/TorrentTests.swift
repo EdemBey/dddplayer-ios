@@ -53,5 +53,5 @@ func streamsARealTorrent() async throws {
     #expect(bytes(at: 0, count: 8).isEmpty)
     stream.resume()
     #expect(bytes(at: 0, count: 8).count == 8)
-    #expect(torrent.stats.downloaded > 0)
+    #expect(torrent.stats(position: 0, duration: 0, speed: 1).downloaded > 0)
 }

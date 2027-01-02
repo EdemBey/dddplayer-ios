@@ -413,10 +413,11 @@ private typealias Query = SubtitleSearch.Query
 
 @MainActor @Test func soundOfTheSettings() {
     let store = UserDefaults.standard
-    let keys: [Settings.Key] = [.voiceBoost, .outputChannels, .loudnessBoost]
+    let keys: [Settings.Key] = [.voiceBoost, .outputChannels, .loudnessBoost, .nightMode, .lfeMix]
     let before = keys.map { store.object(forKey: $0.rawValue) }
     defer { for (key, value) in zip(keys, before) { store.set(value, forKey: key.rawValue) } }
     store.set(0, forKey: Settings.Key.voiceBoost.rawValue); store.set(0, forKey: Settings.Key.outputChannels.rawValue); store.set(0, forKey: Settings.Key.loudnessBoost.rawValue)
+    store.set(false, forKey: Settings.Key.nightMode.rawValue); store.set(0, forKey: Settings.Key.lfeMix.rawValue)
     // Nothing set: nothing shaped, so bitstreams and Atmos are left alone
     #expect(Player.shaping() == AudioShaping())
     store.set(6, forKey: Settings.Key.voiceBoost.rawValue); store.set(4, forKey: Settings.Key.outputChannels.rawValue); store.set(600, forKey: Settings.Key.loudnessBoost.rawValue)
@@ -424,6 +425,8 @@ private typealias Query = SubtitleSearch.Query
     #expect(shaped.dialogueGainDB == 6 && shaped.maxChannels == 2 && shaped.loudnessTargetLUFS == -20)
     store.set(2, forKey: Settings.Key.outputChannels.rawValue)
     #expect(Player.shaping().maxChannels == 6)
+    store.set(true, forKey: Settings.Key.nightMode.rawValue); store.set(2, forKey: Settings.Key.lfeMix.rawValue)
+    #expect(Player.shaping().compressor == .night && Player.shaping().lfeMixDB == -3)
 }
 
 @Test func resumeRule() {

@@ -1,5 +1,6 @@
 import AetherEngine
 import AetherEngineSMB
+import CryptoKit
 import Foundation
 import SMBClient
 import Security
@@ -135,6 +136,25 @@ enum SmbBrowser {
 /// Media sources for the player: the engine reads an SMB file through `SMBIOReader`.
 enum SMBFiles {
     static func source(for address: SmbAddress, server: SmbServer? = nil) async throws -> MediaSource {
+        // Ordinary media file, not an ISO/UDF disc image.
+        .custom(SMBIOReader(source: try await connect(address, server: server), discImageProbeEnabled: false))
+    }
+
+    /// A subtitle file of a share as a file of the cache: the engine fetches subtitles by URL and has no SMB there.
+    static func subtitleFile(_ address: SmbAddress) async throws -> URL {
+        let connection = try await connect(address, server: nil)
+        defer { connection.close() }
+        // A subtitle is a few hundred KB; a bigger file is not one
+        guard connection.byteSize <= 8 << 20 else { throw SmbBrowser.Failure(message: "too big") }
+        let data = try await connection.read(at: 0, length: Int(connection.byteSize))
+        let folder = URL.cachesDirectory.appending(path: "subtitles/smb-" + SHA256.hash(data: Data(SmbLogic.format(address).utf8)).prefix(8).map { String(format: "%02x", $0) }.joined())
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: (address.path as NSString).lastPathComponent)
+        try data.write(to: file, options: .atomic)
+        return file
+    }
+
+    private static func connect(_ address: SmbAddress, server: SmbServer?) async throws -> SMBConnection {
         let saved = server ?? SmbServers.matching(address)
         let user = saved?.user ?? ""
         let password = saved.map { SmbServers.password(for: $0.id) } ?? ""
@@ -154,10 +174,7 @@ enum SMBFiles {
                 } catch { result.finish(throwing: error) }
             }
         }
-        for try await connection in connecting {
-            // Ordinary media file, not an ISO/UDF disc image.
-            return .custom(SMBIOReader(source: connection, discImageProbeEnabled: false))
-        }
+        for try await connection in connecting { return connection }
         throw CancellationError()
     }
 }

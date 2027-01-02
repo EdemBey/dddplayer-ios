@@ -33,7 +33,11 @@ struct Playlist {
         var duration = 0.0
         var qualities: [Quality]
         var subtitles: [Subtitles]
+        /// Of a video whose quality was chosen from its HLS master: the master, the same for all its qualities.
+        var link: String { qualities.first { $0.name == HlsVariants.auto }?.url ?? url }
         var poster: String?
+        /// The group of a channel in an M3U list.
+        var group: String?
         /// Of the episode where the links are signed and change (X-DDD-Item-Keys): the settings are kept by it.
         var key: String?
         /// The app knows it when the player has no record of its own (X-DDD-Positions).

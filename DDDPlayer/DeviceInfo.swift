@@ -16,6 +16,7 @@ enum DeviceInfoCollector {
             section("Display", display),
             section("Audio output", audioOutput),
             section("Video decoders", videoDecoders),
+            section("App log (last lines)") { PlayLog.lines.isEmpty ? ["No events"] : PlayLog.lines },
         ]
     }
 
@@ -86,17 +87,34 @@ enum DeviceInfoCollector {
 
 struct DeviceInfoView: View {
     private let report = DeviceInfoCollector.text(DeviceInfoCollector.collect())
+    @StateObject private var share = LogShare()
 
     var body: some View {
         #if os(tvOS)
         // The remote scrolls only from row to row
-        List(Array(report.split(separator: "\n").enumerated()), id: \.offset) { _, line in
-            Group {
-                if line.hasPrefix("== ") { SectionTitle(title: Text(line.trimmingCharacters(in: CharacterSet(charactersIn: "= ")))) } else { Text(line).font(.system(size: 27)) }
+        List {
+            if let address = share.address, let code = QRCode.image(address) {
+                HStack(spacing: 40) {
+                    Image(uiImage: code).interpolation(.none).resizable().frame(width: 260, height: 260)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(verbatim: address).font(.system(size: 27, design: .monospaced))
+                        Text("Scan the code with a phone in the same network. The log opens on a page of this device and is not sent anywhere else.")
+                            .font(.system(size: 24)).foregroundStyle(.secondary)
+                    }
+                }
+                .focusable()
+            } else {
+                Button("Send the log", systemImage: "qrcode") { share.open(report) }
             }
-            .focusable()
+            ForEach(Array(report.split(separator: "\n").enumerated()), id: \.offset) { _, line in
+                Group {
+                    if line.hasPrefix("== ") { SectionTitle(title: Text(line.trimmingCharacters(in: CharacterSet(charactersIn: "= ")))) } else { Text(line).font(.system(size: 27)) }
+                }
+                .focusable()
+            }
         }
         .page(Text("Device diagnostics"), icon: "appletv.fill")
+        .onDisappear { share.close() }
         #else
         ScrollView {
             Text(report)
@@ -106,6 +124,7 @@ struct DeviceInfoView: View {
                 .padding()
         }
         .navigationTitle("Device diagnostics")
+        .toolbar { ToolbarItem(placement: .primaryAction) { ShareLink(item: report) } }
         #endif
     }
 }

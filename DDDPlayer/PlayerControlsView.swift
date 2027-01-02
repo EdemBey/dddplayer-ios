@@ -91,7 +91,7 @@ struct PlayerControlsView: View {
         return HStack(spacing: spacing) {
             if !hiddenNames.contains("chapter_prev") || isPortrait {
                 Button { onUse(); jump(-1) } label: { Label("Previous", systemImage: "backward.end.fill") }
-                    .disabled(player.neighbour(-1) == nil && player.chapters.isEmpty)
+                    .disabled(player.adjacent(-1) == nil && player.chapters.isEmpty)
             }
             Button { onUse(); player.seek(by: -step) } label: { Label("Back \(step.formatted()) seconds", systemImage: "backward.fill") }
             Button(action: togglePlayPause) {
@@ -102,7 +102,7 @@ struct PlayerControlsView: View {
             Button { onUse(); player.seek(by: step) } label: { Label("Forward \(step.formatted()) seconds", systemImage: "forward.fill") }
             if !hiddenNames.contains("chapter_next") || isPortrait {
                 Button { onUse(); jump(1) } label: { Label("Next", systemImage: "forward.end.fill") }
-                    .disabled(player.neighbour(1) == nil && player.chapters.isEmpty)
+                    .disabled(player.adjacent(1) == nil && player.chapters.isEmpty)
             }
         }
         .labelStyle(.iconOnly)
@@ -111,7 +111,7 @@ struct PlayerControlsView: View {
 
     /// The neighbour video, else the neighbour chapter.
     private func jump(_ direction: Int) {
-        if let episode = player.neighbour(direction) { return player.play(episode) }
+        if let episode = player.adjacent(direction) { return player.play(episode) }
         let position = player.seekTarget ?? engine.clock.currentTime
         let chapter = direction < 0 ? PlayerLogic.previousChapterStart(player.chapters, at: position) : PlayerLogic.nextChapterStart(player.chapters, at: position)
         if let chapter { player.seek(to: chapter) } else if direction < 0 { player.seek(to: 0) }

@@ -9,14 +9,22 @@ public struct TorrentError: LocalizedError {
 /// An open torrent. Its files are deleted when it is released (each open stream holds it).
 public final class Torrent: @unchecked Sendable {
     public struct Stats: Sendable {
-        public let bytesPerSecond, downloaded, size: Int64
-        public let peers: Int
+        public var bytesPerSecond: Int64 = 0, downloaded: Int64 = 0, size: Int64 = 0
+        /// Downloaded in a row from the place being watched, and how much more fits on the disk.
+        public var ready: Int64 = 0, room: Int64 = 0
+        public var peers = 0
+        public init() {}
     }
+
+    /// For the torrents that open from now on, see `TorrentLogic.maxPeersOptions`.
+    public static nonisolated(unsafe) var maxPeers = TorrentLogic.defaultMaxPeers
+    private var peerTuner: TorrentPeerTuner?
+    private var queueTuner = TorrentQueueTuner()
 
     private let handle: OpaquePointer
     public private(set) var videos: [TorrentFile] = []
 
-    private init(handle: OpaquePointer) { self.handle = handle }
+    private init(handle: OpaquePointer, tuner: TorrentPeerTuner?) { (self.handle, peerTuner) = (handle, tuner) }
 
     deinit { dt_close(handle) }
 
@@ -25,8 +33,12 @@ public final class Torrent: @unchecked Sendable {
         // Caches: the system may clear it, and Apple TV has no other place to write to
         dt_start(URL.cachesDirectory.appending(path: "torrents").path)
         var message = [CChar](repeating: 0, count: 256)
-        guard let handle = dt_add(source, &message, message.count) else { throw TorrentError(errorDescription: string(message)) }
-        let torrent = Torrent(handle: handle)
+        let tuner = maxPeers == 0 ? TorrentPeerTuner() : nil
+        guard let handle = dt_add(source, Int32(tuner?.limit ?? maxPeers), &message, message.count) else {
+            throw TorrentError(errorDescription: string(message))
+        }
+        dt_set_queue_seconds(Int32(TorrentQueueTuner.short))
+        let torrent = Torrent(handle: handle, tuner: tuner)
         torrent.addTrackers(TorrentLogic.defaultTrackers)
         Task.detached { [weak torrent] in
             let list = await fetchTrackers()
@@ -38,7 +50,7 @@ public final class Torrent: @unchecked Sendable {
             let ready = dt_ready(handle)
             if ready > 0 { break }
             if ready < 0 { throw TorrentError(errorDescription: torrent.error) }
-            onPeers?(torrent.stats.peers)
+            onPeers?(Int(dt_get_stats(handle, 0).peers))
             if ContinuousClock.now > deadline { throw URLError(.timedOut) }
             try await Task.sleep(for: .milliseconds(200))
         }
@@ -92,10 +104,31 @@ public final class Torrent: @unchecked Sendable {
         return message[0] == 0 ? nil : Self.string(message)
     }
 
-    public var stats: Stats {
-        let s = dt_get_stats(handle)
-        return Stats(bytesPerSecond: s.rate, downloaded: s.done, size: s.size, peers: Int(s.peers))
+    /// Call it about once a second from one place while the video plays (`speed` times as fast): it also tunes the torrent.
+    public func stats(position: Double, duration: Double, speed: Double) -> Stats {
+        let size = dt_get_stats(handle, 0).size
+        let isKnown = duration > 0 && size > 0
+        let s = dt_get_stats(handle, isKnown ? min(size - 1, Int64(Double(size) * max(0, position) / duration)) : 0)
+        let sample = TorrentSample(
+            now: ProcessInfo.processInfo.systemUptime, position: position, rate: s.rate,
+            needed: isKnown ? Int64(Double(size) / duration * speed) : 0, isResting: s.resting, peers: Int(s.connections))
+        if sample.needed > 0, var tuner = peerTuner {
+            tuner.update(sample)
+            if tuner.limit != peerTuner?.limit { dt_set_max_peers(handle, Int32(tuner.limit)) }
+            peerTuner = tuner
+        }
+        let seconds = queueTuner.seconds
+        var answering = sample
+        answering.peers = Int(s.peers)
+        queueTuner.update(answering)
+        if queueTuner.seconds != seconds { dt_set_queue_seconds(Int32(queueTuner.seconds)) }
+        var out = Stats()
+        (out.bytesPerSecond, out.downloaded, out.size, out.ready, out.room, out.peers) = (s.rate, s.done, size, s.ready, s.room, Int(s.peers))
+        return out
     }
+
+    /// Bytes to load ahead before the start, 0 is the usual window.
+    public func preload(_ bytes: Int64) { dt_set_preload(handle, bytes) }
 
     /// Blocks for up to several seconds, not for the main thread. Another file's data is deleted.
     public func stream(_ file: TorrentFile) throws -> TorrentStream {

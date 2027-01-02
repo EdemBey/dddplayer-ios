@@ -18,6 +18,8 @@ struct PlayerBarTV: View {
 
     @AppStorage(Settings.Key.showPlaylistIndex.rawValue) private var showsIndex = true
 
+    @AppStorage(Settings.Key.seekPreview.rawValue) private var showsPreview = false
+
     var body: some View {
         VStack(spacing: 22) {
             HStack(alignment: .bottom, spacing: 40) {
@@ -26,6 +28,8 @@ struct PlayerBarTV: View {
                 if !infoOnly { buttons.layoutPriority(1) }
             }
             .focusSection()
+            // The frames of the seek stand in front of it; not 0, or Up would not find the buttons
+            .opacity(player.seekTarget != nil && (showsPreview || player.isChoosing) ? 0.12 : 1)
             PlayerTimelineView(player: player, clock: engine.clock, engine: engine, duration: engine.duration, focus: focus,
                                onUse: onUse, onPress: togglePlayPause)
                 .disabled(infoOnly)
@@ -90,7 +94,11 @@ struct PlayerBarTV: View {
             if hasEpisodes, !hidden.contains("chapter_prev") { step(-1, "Previous video", "backward.end.fill") }
             if hasEpisodes, !hidden.contains("chapter_next") { step(1, "Next video", "forward.end.fill") }
             if hasEpisodes { button(.playlist, "Playlist", "list.bullet") }
-            if !player.chapters.isEmpty { button(.chapters, "Chapters", "bookmark") }
+            if !player.chapters.isEmpty {
+                chapterStep(-1, "Previous chapter", "backward.end.alt.fill")
+                chapterStep(1, "Next chapter", "forward.end.alt.fill")
+                button(.chapters, "Chapters", "bookmark")
+            }
             if player.qualities.count > 1, !hidden.contains("quality") {
                 button(.quality, "Quality", "slider.horizontal.3", text: player.qualities.first { $0.url == player.item?.url }?.name)
             }
@@ -107,10 +115,19 @@ struct PlayerBarTV: View {
     private func step(_ direction: Int, _ title: LocalizedStringKey, _ icon: String) -> some View {
         Button {
             onUse()
-            if let episode = player.neighbour(direction) { player.play(episode) }
+            if let episode = player.adjacent(direction) { player.play(episode) }
         } label: { Image(systemName: icon) }
             .buttonStyle(TVPlateStyle(isRound: true))
-            .disabled(player.neighbour(direction) == nil)
+            .disabled(player.adjacent(direction) == nil)
+            .accessibilityLabel(Text(title))
+    }
+
+    private func chapterStep(_ direction: Int, _ title: LocalizedStringKey, _ icon: String) -> some View {
+        Button {
+            onUse()
+            if direction < 0 { player.previousChapter() } else { player.nextChapter() }
+        } label: { Image(systemName: icon) }
+            .buttonStyle(TVPlateStyle(isRound: true))
             .accessibilityLabel(Text(title))
     }
 

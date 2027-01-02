@@ -8,8 +8,11 @@ enum Settings {
         case resumeMode = "resume_mode"                     // 0 ask, 1 always, 2 never
         case seekStep = "seek_step_ms"
         case seekPreview = "seek_preview"
+        case seekPreviewStyle = "seek_preview_style"        // 0 single frame, 1 three frames, 2 sliding strip
         case defaultSpeed = "default_playback_speed"
         case customSpeed = "custom_playback_speed"
+        case torrentWait = "torrent_start_wait"             // seconds, -1 until smooth playback
+        case torrentPeers = "torrent_max_peers"             // 0 auto
         // Interface
         case hiddenButtons = "hidden_control_buttons"       // comma-separated: speed,resize,pip,quality,audio,subtitles,rotate
         case portraitButtons = "portrait_control_buttons"   // the same names
@@ -25,6 +28,8 @@ enum Settings {
         case voiceBoost = "voice_boost_db"                  // 0, 3, 6, 9, 12
         case outputChannels = "audio_output_channels"       // 0 as in the source, 1 7.1, 2 5.1, 3 4.0, 4 2.0
         case loudnessBoost = "loudness_boost"
+        case nightMode = "night_mode"
+        case lfeMix = "audio_lfe_mix"                       // the subwoofer when downmixing: 0 off, then -6, -3, 0, +3, +6 dB
         case audioMemory = "audio_track_memory"             // 0 off, 1 in the playlist, 2 between videos too
         case audioLanguage = "pref_audio_lang"              // "" as in the file, "device", or a code
         // Subtitles
@@ -54,24 +59,30 @@ enum Settings {
         // Control
         case upAction = "up_button_action"                  // 0 nothing, 1 and 2 settings, 3 info panel
         case okAction = "ok_button_action"                  // 0 pause, 1 pause and panel, 2 panel
+        case seekConfirm = "seek_confirm"                   // Apple TV: left/right only choose the moment, OK goes there
+        case liveMode = "live_mode_control"                 // Apple TV: in a list with a live stream OK opens the list, left/right switch channels
         case swipeAction = "horizontal_swipe_action"        // 0 none, 1 seek, 2 exit or previous/next, 3 right exit, left next
         case volumeBrightness = "gesture_volume_brightness"
         case confirmExit = "confirm_exit"
         case autoPip = "auto_pip"
+        // Application
+        case torBoxOpenTorrents = "torbox_open_torrents"
     }
 
     static let defaults: [Key: Any] = [
-        .resumeMode: 0, .seekStep: 5000, .seekPreview: false, .defaultSpeed: 1.0, .customSpeed: 1.1,
+        .resumeMode: 0, .seekStep: 5000, .seekPreview: false, .seekPreviewStyle: 0, .defaultSpeed: 1.0, .customSpeed: 1.1,
+        .torrentWait: -1, .torrentPeers: 60,
         .hiddenButtons: "", .portraitButtons: "rotate", .showInfoOnChange: false, .showPlaylistIndex: true,
         .clockTransparency: -1, .pauseDim: 60,
         .resizeMode: 0, .zoomScale: 115, .rememberZoom: false,
-        .voiceBoost: 0, .outputChannels: 0, .loudnessBoost: 0, .audioMemory: 1, .audioLanguage: "",
+        .voiceBoost: 0, .outputChannels: 0, .loudnessBoost: 0, .nightMode: false, .lfeMix: 0, .audioMemory: 1, .audioLanguage: "",
         .subtitleLanguage: "", .subtitleAuto: 0, .subtitleFont: 0, .subtitleSize: 100,
         .subtitleColor: 0xFFFFFFFF, .subtitleBackground: 0, .subtitleEdge: 1, .subtitleEdgeColor: 0xFF000000,
         .subtitleBottom: 6, .subtitleEmbedded: true, .subtitleSearchLanguages: "",
         .autoSkipOpening: false, .autoSkipEnding: false, .autoSkipRecap: false, .autoSkipPreview: false, .autoSkipDelay: 0,
         .segmentMarks: true, .segmentButtonSeconds: 0, .openingColor: 0, .endingColor: 2, .recapColor: 4, .previewColor: 5,
-        .upAction: 3, .okAction: 1, .swipeAction: 2, .volumeBrightness: true, .confirmExit: true, .autoPip: false,
+        .upAction: 3, .okAction: 1, .seekConfirm: false, .liveMode: false, .swipeAction: 2, .volumeBrightness: true, .confirmExit: true, .autoPip: false,
+        .torBoxOpenTorrents: true,
     ]
 
     static func register() {

@@ -83,4 +83,10 @@ enum SmbLogic {
             return subtitleExtensions.contains(ext) && name.lowercased().hasPrefix("\(base.lowercased()).")
         }.sorted { $0.lowercased() < $1.lowercased() }
     }
+
+    /// "movie.ru.srt" of "movie" is "ru"; a file with no tag keeps its name.
+    static func subtitleTag(_ file: String, base: String) -> String {
+        let tag = String((file as NSString).deletingPathExtension.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return tag.isEmpty ? file : tag
+    }
 }
